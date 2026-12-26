@@ -332,7 +332,12 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
             "expected_sha256": expectedSha,
             "read_sha256": readSha
         ])
-        print(String(format: "%-8s write=%.2f MB/s (%.2fs)  read=%.2f MB/s (%.2fs)  open=%.2f ms  SHA-256 verify=%@", label, wMBps, wDt, rMBps, rDt, avgOpenMs, integrityOk ? "PASS" : "FAIL"))
+        let wStr = String(format: "%.2f", wMBps)
+        let rStr = String(format: "%.2f", rMBps)
+        let wdStr = String(format: "%.2f", wDt)
+        let rdStr = String(format: "%.2f", rDt)
+        let oStr = String(format: "%.2f", avgOpenMs)
+        print("\(label): write=\(wStr) MB/s (\(wdStr)s)  read=\(rStr) MB/s (\(rdStr)s)  open=\(oStr) ms  SHA-256 verify=\(integrityOk ? "PASS" : "FAIL")")
 
         // Remove size file immediately after verification to bound storage footprint
         try? fm.removeItem(atPath: path)
@@ -379,7 +384,7 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
     cleanTestDir(smallDir)
     let delDt = Date().timeIntervalSince(tDel0)
 
-    print(String(format: "Small files (%d listed): create+write %.1f files/s (errors=%d), cold list %.1f ms, warm list %.1f ms, avg read %.2f ms, bulk delete %.2f s", listed, Double(N)/max(smallWriteDt, 0.001), smallWriteErrors, coldListMs, warmListMs, smallReadAvgMs, delDt))
+    print("Small files (\(listed) listed): create+write \(String(format: "%.1f", Double(N)/max(smallWriteDt, 0.001))) files/s (errors=\(smallWriteErrors)), cold list \(String(format: "%.1f", coldListMs)) ms, warm list \(String(format: "%.1f", warmListMs)) ms, avg read \(String(format: "%.2f", smallReadAvgMs)) ms, bulk delete \(String(format: "%.2f", delDt)) s")
 
     results.append([
         "test": "10,000 small files",

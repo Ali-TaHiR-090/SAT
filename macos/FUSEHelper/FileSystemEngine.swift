@@ -367,7 +367,6 @@ public final class FileSystemEngine: @unchecked Sendable {
             let knownSize = (isWrite && (flags & Int32(O_TRUNC)) != 0) ? 0 : info.size
             lockSync {
                 handles[handleId] = HandleState(path: PathUtil.canonical(actualPath), isWritable: isWrite, knownSize: knownSize, hadError: false)
-            FileHandle.standardError.write(Data("[satfs] OPEN ok h=\(handleId) path=\(path) isWrite=\(isWrite) knownSize=\(knownSize) flags=\(flags)\n".utf8))
             }
             cachePutAttr(EntryInfo(name: info.name, kind: info.kind, size: knownSize, mtimeMs: info.mtimeMs, mode: info.mode), forPath: PathUtil.canonical(actualPath))
             outHandle.pointee = handleId
@@ -386,7 +385,6 @@ public final class FileSystemEngine: @unchecked Sendable {
             let knownSize = info.size
             lockSync {
                 handles[handleId] = HandleState(path: PathUtil.canonical(actualPath), isWritable: true, knownSize: knownSize, hadError: false)
-            FileHandle.standardError.write(Data("[satfs] CREATE ok h=\(handleId) path=\(path) actual=\(actualPath) flags=\(flags) knownSize=\(knownSize)\n".utf8))
             }
             cachePutAttr(info, forPath: PathUtil.canonical(actualPath))
             invalidateParentOf(PathUtil.canonical(actualPath))
