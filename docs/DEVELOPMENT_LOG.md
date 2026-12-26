@@ -68,3 +68,21 @@ This log records real development milestones, bugs found on hardware, and verifi
 
 - Never run `adb shell am instrument` while a mounted server session must stay alive — Android force-stops the package (`finished inst`) when instrumentation exits.
 - Use `kill -TERM` on `SAT` (or Unmount button) to cleanly unmount, never `TaskStop`/`SIGKILL` on a mounted process.
+
+## 2026-12-26 — Finder UI Automation, Caching Tuning, Write Coalescing & CI
+
+- Granted Accessibility & Screen Recording permissions to `SATFinderDriver.app` (Apple Development signed, stable TCC identity).
+- Verified real Finder UI operations over Wi-Fi mount (see `docs/FINDER_TESTING.md` table): Locations sidebar listing `Samsung Galaxy A25`, real drag-and-drop both ways, Quick Look image preview, New Folder (menu & keyboard `Shift+Cmd+N`), Rename (Return), Move to Trash (menu & `Cmd+Delete` into `.Trashes/501`), overwrite conflict dialog (`Keep Both` and `Replace` verified content outcomes on phone).
+- **Negative lookup caching fix**: `stat` probe before `mkdir` cached `ENOENT` in FSKit causing immediate `ls` of freshly created dir to fail transiently. Fixed via libfuse `init` config: `cfg->negative_timeout = 0.0` (never cache negative lookups), `entry_timeout = 1.0`, `attr_timeout = 1.5`. Verified with **20/20 rapid `stat`→`mkdir`→`ls`→`rmdir` probes passing** plus 11/11 `fs-test`.
+- **Write coalescing optimization**: FSKit small write callbacks forwarded 1-by-1 caused RTT-bound write ceiling (~11.36 MB/s on 100 MB). Added bounded sequential write coalescing in `FileSystemEngine` (2 MiB buffers per handle, bounded buffer count, immediate logical size updates for `fstat`, **always drained before `FLUSH`/`fsync`/`release` and on non-contiguous writes, aborted on error**). Verified `satbench fs-test` **11/11 passes** after optimization.
+- **Benchmark harness (`satbench`) improvements**:
+  - Full-stream SHA-256 verification compares expected SHA-256 of deterministic XorShift64 stream written against SHA-256 of bytes read back from phone for every size up to 10 GB.
+  - `F_NOCACHE` (`fcntl(fd, F_NOCACHE, 1)`) on benchmark read and write fds so throughput numbers measure network I/O rather than local page cache hits (earlier unadjusted read hit cache at ~751 MB/s).
+  - Fixed Swift `String(format:)` SIGSEGV caused by `%s` with Swift String vararg — replaced with string interpolation and `setvbuf(_IONBF)`.
+  - Added `direct-bench` baseline: measured direct protocol RPC (no FUSE, single socket 2 MB chunks) at **19.49 MB/s write / 20.88 MB/s read** on the Galaxy A25 Wi-Fi link (433 Mbps 802.11ac, RSSI ~−28 dBm).
+- Android release signing: generated RSA-4096 JKS keystore outside repo (`~/.sat-keys/`), passwords stored in macOS Keychain and encrypted GitHub Actions Secrets (`SAT_KEYSTORE_BASE64`, `SAT_KEYSTORE_PASSWORD`, `SAT_KEY_ALIAS`, `SAT_KEY_PASSWORD`). Verified `apksigner verify --verbose` v2 signature valid.
+- Built Release `SAT.app` signed Apple Development + DMG (`hdiutil verify` VALID). Will rebuild final Release DMG after write-coalescing code finalized and before publishing release.
+- **GitHub CI findings & fixes**:
+  - Removed deprecated `android-actions/setup-android@v3` (it runs removed legacy `sdkmanager tools` which fails on modern command-line tools). Use runner's preinstalled `$ANDROID_HOME` and call `sdkmanager` directly.
+  - **Android CI passed on GitHub** (`conclusion: success`): unit tests, debug APK, secret-signed release APK verified by `apksigner` and uploaded.
+  - macOS CI runner labels: `macos-14` is retired (`annotation: configuration 'macos-14-arm64-us-default' is not supported` — instant 1s cancellation); `macos-latest`/`macos-15` arm64 standard runners stayed unassigned in queue on this account. Switched to **`macos-15-intel`** (x64 Intel standard runner) cross-compiling `ARCHS=arm64` (macFUSE `libfuse3` universal includes arm64) — picked up runner immediately and progressed through build steps.

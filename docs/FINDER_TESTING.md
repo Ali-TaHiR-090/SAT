@@ -35,3 +35,30 @@ SAT is designed so the Android phone appears in **Finder → Locations** as a re
 
 - Test files are placed in `/tmp/sat-finder-src` on Mac and `SAT_Test` folders on phone — never in user's personal folders.
 - Personal phone folders are read for directory listing/latency checks only; no personal files are modified or deleted during testing.
+
+---
+
+## Measured Real-Finder Results (Galaxy A25 SM-A256E ↔ M1 MacBook Air, Wi-Fi only)
+
+All Finder tests below were executed against the live FSKit volume `/Volumes/Samsung Galaxy A25` (mounted over Wi-Fi, not USB) using a signed Accessibility-enabled test driver (`SATFinderDriver.app`) that performed real Finder menu actions, real `CGEvent` mouse drag-and-drop, and real keyboard shortcuts inside actual Finder windows. Content was cross-checked on the phone (including `.Trashes/501` and hashes).
+
+| Finder Interaction | Result | How Verified |
+|---|---|---|
+| Volume listed in Finder sidebar under **Locations** with device name | **PASS** | AX sidebar labels contained `'Samsung Galaxy A25'` alongside `'Macintosh HD'` and `'iCloud Drive'` under `'Locations'` header |
+| Finder window opens on `/Volumes/Samsung Galaxy A25` showing phone folders (`DCIM`, `Pictures`, `Download`, `Documents`, `Movies`, etc.) with timestamps | **PASS** | AX tree contained `DCIM` icon + folder entries; visually verified in screenshots |
+| **Drag-and-drop Mac → Android** (dragged `DragFromMac.txt` in Finder window onto mounted volume window) | **PASS** | File appeared at `/sdcard/SAT_Test/DragFromMac.txt` on phone with exact byte content verified via `cat` |
+| **Drag-and-drop Android → Mac** (dragged `PhoneOrigin.txt` from volume window into local `inbox` folder in Finder) | **PASS** | File appeared at local `inbox/PhoneOrigin.txt` with exact content |
+| **Quick Look** preview (`Space` on phone image file `SATTestImage.png` / icon PNG in Finder) | **PASS** | Quick Look floating preview panel rendered the phone image (visually verified screenshot with image content and `Open with Preview` button) |
+| **New Folder** via Finder `File → New Folder` menu | **PASS** | Folder created on phone `/sdcard/SAT_Test` (verified via phone filesystem) |
+| **New Folder** via Finder keyboard `Shift+Cmd+N` | **PASS** | `KeyboardFolder` directory created on phone |
+| **Rename** via Finder (`Return` on selected row, type new name, `Return`) | **PASS** | `FinderCreatedDir` renamed to `FinderRenamedDir` on phone (old name gone, new name present) |
+| **Move to Trash** via Finder `File → Move to Trash` | **PASS** | Original path removed on phone; file appeared inside phone `/sdcard/.Trashes/501/` |
+| **Move to Trash** via keyboard `Cmd+Delete` | **PASS** | Test items observed in `/sdcard/.Trashes/501/` and removed from original path |
+| **Overwrite conflict dialog** on Finder Copy & Paste (`Cmd+C` → `Cmd+V` with same filename) | **PASS** | Native Finder dialog displayed: `Keep Both | Stop | Replace` |
+| — Choosing **Replace** in Finder dialog | **PASS** | Phone file content replaced with Mac file's new bytes (verified via `cat` on phone) |
+| — Choosing **Keep Both** in Finder dialog | **PASS** | Original phone file content unchanged; new copy (`ConflictTest 3.txt`) created with Mac payload |
+
+Notes on native macOS behavior observed during testing:
+- **Single-file conflict dialog on macOS** uses buttons **`Keep Both` / `Stop` / `Replace`** (no `Skip` button — macOS only shows `Skip`/`Apply to all` for multi-item batch conflicts). All three SAT conflict policies (`Replace`, `Skip`, `Keep Both`) are additionally exposed and verified in SAT's Transfer Manager UI and engine tests.
+- `.TemporaryItems/NSIRD_...` staging used by macOS `NSFileManager` / `NSFileCoordinator` is supported and exercised during Finder operations.
+- Testing on clean Finder windows without overlapping other apps was important: synthetic keyboard/mouse events go to the frontmost window, and our harness needed correct macOS virtual keycodes (`N` = 45, `C` = 8, `V` = 9, `Return` = 36, `Delete` = 51) with clean modifier release on `keyUp`.

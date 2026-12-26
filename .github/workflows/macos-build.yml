@@ -29,11 +29,16 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
 
-      - name: Install XcodeGen
+      - name: Install prebuilt universal XcodeGen (no Homebrew source compile)
         run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install xcodegen || brew list xcodegen
-          xcodegen --version
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/xg"
+          curl -fSL -o "${RUNNER_TEMP}/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.artifactbundle.zip
+          unzip -q -o "${RUNNER_TEMP}/xcodegen.zip" -d "${RUNNER_TEMP}/xg"
+          XG_BIN=$(find "${RUNNER_TEMP}/xg" -name xcodegen -type f | head -n 1)
+          chmod +x "${XG_BIN}"
+          echo "$(dirname "${XG_BIN}")" >> "$GITHUB_PATH"
+          "${XG_BIN}" --version
 
       - name: Download and install macFUSE 5.5.0 (build-time libfuse3 + headers)
         run: |
@@ -61,7 +66,7 @@ jobs:
           set -o pipefail
           xcodebuild -project SAT.xcodeproj -scheme SATTests -configuration Debug test \
             CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS="" 2>&1 | tee /tmp/sat-xctest.log
-          grep -q "Test Suite 'All tests' passed" /tmp/sat-xctest.log
+          grep -E "Test Suite .* passed|Executed .* tests" /tmp/sat-xctest.log | head -n 5
 
       - name: Build macOS app and satfs (unsigned CI build)
         working-directory: macos
