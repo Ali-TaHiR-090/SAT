@@ -77,6 +77,7 @@ func writeStreamed(path: String, totalBytes: UInt64, seed: UInt64, chunkBytes: I
     let fd = path.withCString { open($0, O_WRONLY | O_CREAT | O_TRUNC, 0o644) }
     guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
     defer { close(fd) }
+    _ = fcntl(fd, F_NOCACHE, 1)
     var rng = XorShift64(state: seed)
     var hasher = SHA256()
     let buf = UnsafeMutableRawPointer.allocate(byteCount: chunkBytes, alignment: 4096)
@@ -98,10 +99,11 @@ func writeStreamed(path: String, totalBytes: UInt64, seed: UInt64, chunkBytes: I
     return hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }
 
-func readStreamedAndHash(path: String) throws -> (bytes: UInt64, sha: String) {
+func readStreamedAndHash(path: String, noCache: Bool = true) throws -> (bytes: UInt64, sha: String) {
     let fd = path.withCString { open($0, O_RDONLY) }
     guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
     defer { close(fd) }
+    if noCache { _ = fcntl(fd, F_NOCACHE, 1) }
     var hasher = SHA256()
     let bufSize = 4 * 1024 * 1024
     let buf = UnsafeMutableRawPointer.allocate(byteCount: bufSize, alignment: 4096)
@@ -259,7 +261,7 @@ func runFsTest(mountPoint: String, keep: Bool) -> Int32 {
 
 // MARK: - Benchmark Suite
 
-func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
+func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String, smallFilesCount: Int = 1000) -> Int32 {
     let fm = FileManager.default
     let testDir = (mountPoint as NSString).appendingPathComponent("SAT_Bench")
     cleanTestDir(testDir)
@@ -343,10 +345,10 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
         try? fm.removeItem(atPath: path)
     }
 
-    // 10,000 small files workload
+    // Small files workload (default 1,000 for quick repeatable runs; --small-files N for arbitrary count)
     let smallDir = testDir + "/many_small"
     try? fm.createDirectory(atPath: smallDir, withIntermediateDirectories: true)
-    let N = 10_000
+    let N = smallFilesCount
     print("Running \(N) small files workload...")
     let tSmallWrite0 = Date()
     var smallWriteErrors = 0
@@ -387,7 +389,7 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
     print("Small files (\(listed) listed): create+write \(String(format: "%.1f", Double(N)/max(smallWriteDt, 0.001))) files/s (errors=\(smallWriteErrors)), cold list \(String(format: "%.1f", coldListMs)) ms, warm list \(String(format: "%.1f", warmListMs)) ms, avg read \(String(format: "%.2f", smallReadAvgMs)) ms, bulk delete \(String(format: "%.2f", delDt)) s")
 
     results.append([
-        "test": "10,000 small files",
+        "test": "\(N) small files",
         "files_created": N,
         "files_listed": listed,
         "create_write_errors": smallWriteErrors,
@@ -522,15 +524,19 @@ if args.count >= 3 && args[1] == "fs-test" {
     let keep = args.contains("--keep")
     exit(runFsTest(mountPoint: args[2], keep: keep))
 } else if args.count >= 3 && args[1] == "bench" {
-    var maxGiB = 10
+    var maxGiB = 5
+    var smallCount = 1000
     var out = "satbench_results.json"
     if let idx = args.firstIndex(of: "--max-gib"), idx + 1 < args.count, let v = Int(args[idx + 1]) {
         maxGiB = v
     }
+    if let idx = args.firstIndex(of: "--small-files"), idx + 1 < args.count, let v = Int(args[idx + 1]), v > 0 {
+        smallCount = v
+    }
     if let idx = args.firstIndex(of: "--out"), idx + 1 < args.count {
         out = args[idx + 1]
     }
-    exit(runBench(mountPoint: args[2], maxSizeGiB: maxGiB, outPath: out))
+    exit(runBench(mountPoint: args[2], maxSizeGiB: maxGiB, outPath: out, smallFilesCount: smallCount))
 } else if args.count >= 2 && args[1] == "direct-bench" {
     var out = "direct_bench_results.json"
     if let idx = args.firstIndex(of: "--out"), idx + 1 < args.count { out = args[idx + 1] }

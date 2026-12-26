@@ -20,7 +20,7 @@ Benchmarks are run by the compiled native Swift binary **`satbench`** (`macos/Be
 | Large file | 1 GB | Same |
 | Very large file | 5 GB | Same (supports >4 GiB offsets) |
 | Maximum stress test | 10 GB (where storage and `--max-gib` permit) | Same |
-| Small file workload | 10,000 files × 1 KB | Create+write files/s & errors, cold `readdir` latency (after 2.5 s cache TTL expiry), warm `readdir` latency, avg small-file read latency (250 samples), bulk delete time |
+| Small file workload | 1,000 files × 1 KB by default (`--small-files 10000` for 10,000) | Create+write files/s & errors, cold `readdir` latency (after 2.5 s cache TTL expiry), warm `readdir` latency, avg small-file read latency (250 samples), bulk delete time |
 
 ### Data integrity verification
 

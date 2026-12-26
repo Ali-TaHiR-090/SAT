@@ -66,7 +66,7 @@ jobs:
           set -o pipefail
           HOST_ARCH="$(uname -m)"
           xcodebuild -project SAT.xcodeproj -scheme SATTests -configuration Debug \
-            -destination "platform=macOS,arch=${HOST_ARCH}" ARCHS="${HOST_ARCH}" test \
+            -destination "platform=macOS" ARCHS="${HOST_ARCH}" ONLY_ACTIVE_ARCH=YES test \
             CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS="" 2>&1 | tee /tmp/sat-xctest.log
           grep -E "Test Suite .* passed|Executed .* tests" /tmp/sat-xctest.log | head -n 5
 
