@@ -109,6 +109,9 @@ targets:
     platform: macOS
     sources:
       - path: Bench
+    dependencies:
+      - target: SATCore
+        embed: false
     settings:
       base:
         PRODUCT_NAME: satbench

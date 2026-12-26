@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Darwin
+import SATCore
 
 // satbench — Native POSIX filesystem verification and benchmarking tool for SAT mounted volumes.
 // Runs as a native Mach-O binary (pure POSIX syscalls + CryptoKit SHA-256, bounded memory).
@@ -71,17 +72,20 @@ func sha256File(_ path: String) throws -> String {
     return hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }
 
-func writeStreamed(path: String, totalBytes: UInt64, seed: UInt64, chunkBytes: Int = 4 * 1024 * 1024) throws {
+@discardableResult
+func writeStreamed(path: String, totalBytes: UInt64, seed: UInt64, chunkBytes: Int = 4 * 1024 * 1024) throws -> String {
     let fd = path.withCString { open($0, O_WRONLY | O_CREAT | O_TRUNC, 0o644) }
     guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
     defer { close(fd) }
     var rng = XorShift64(state: seed)
+    var hasher = SHA256()
     let buf = UnsafeMutableRawPointer.allocate(byteCount: chunkBytes, alignment: 4096)
     defer { buf.deallocate() }
     var written: UInt64 = 0
     while written < totalBytes {
         let want = Int(min(UInt64(chunkBytes), totalBytes - written))
         rng.fill(buf, count: want)
+        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: buf, count: want))
         var off = 0
         while off < want {
             let n = pwrite(fd, buf.advanced(by: off), want - off, off_t(written) + off_t(off))
@@ -90,9 +94,8 @@ func writeStreamed(path: String, totalBytes: UInt64, seed: UInt64, chunkBytes: I
         }
         written += UInt64(want)
     }
-    if fsync(fd) != 0 {
-        // Log fsync errno but do not mask write success unless close/commit failed
-    }
+    _ = fsync(fd)
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }
 
 func readStreamedAndHash(path: String) throws -> (bytes: UInt64, sha: String) {
@@ -267,10 +270,8 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
     let cpuStart = cpuTimes()
     let memStart = residentMemoryMB()
 
-    // Size ladder: 1 KB, 1 MB, 100 MB, 1 GB, 5 GB, 10 GB (bounded by --max-gib)
-    let ladderMiB: [UInt64] = [0, 1, 100, 1024, 5120, 10240]
+    let sizes: [UInt64] = [1024, 1024 * 1024, 100 * 1024 * 1024, 1024 * 1024 * 1024, 5 * 1024 * 1024 * 1024, 10 * 1024 * 1024 * 1024]
     let labels = ["1 KB", "1 MB", "100 MB", "1 GB", "5 GB", "10 GB"]
-    let sizes: [UInt64] = [1024] + ladderMiB.dropFirst().map { $0 * 1024 * 1024 }
 
     for (idx, sz) in sizes.enumerated() {
         let label = labels[idx]
@@ -279,46 +280,37 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
             print("Skipping \(label) (exceeds --max-gib \(maxSizeGiB))")
             continue
         }
-        let path = testDir + "/size_\(label.replacingOccurrences(of: " ", with: "_")).bin"
+        let path = testDir + "/size_\(idx).bin"
 
-        // Warm-up dir stat to clear attr cache
-        _ = try? FileManager.default.attributesOfItem(atPath: testDir)
-
-        // 1. Write throughput (Mac -> phone over Wi-Fi, including close commit)
+        var expectedSha = ""
         let wT0 = Date()
         do {
-            try writeStreamed(path: path, totalBytes: sz, seed: UInt64(12345 + idx))
+            expectedSha = try writeStreamed(path: path, totalBytes: sz, seed: UInt64(90001 + idx))
         } catch {
             print("Write failed for \(label): \(error.localizedDescription)")
-            results.append(["test": label, "direction": "write", "error": error.localizedDescription])
+            results.append(["test": label, "direction": "write", "bytes": sz, "error": error.localizedDescription, "integrity_ok": false])
             continue
         }
         let wDt = Date().timeIntervalSince(wT0)
         let wMBps = Double(sz) / (1024.0 * 1024.0) / max(wDt, 0.0001)
 
-        // 2. Read throughput (phone -> Mac over Wi-Fi with streaming SHA-256 verify)
         let rT0 = Date()
+        var rDt = 0.0
         var rMBps = 0.0
-        var shaMatches = true
+        var integrityOk = false
+        var readSha = ""
         do {
             let res = try readStreamedAndHash(path: path)
-            let rDt = Date().timeIntervalSince(rT0)
+            rDt = Date().timeIntervalSince(rT0)
             rMBps = Double(sz) / (1024.0 * 1024.0) / max(rDt, 0.0001)
-            if idx <= 1 {
-                let localCopy = NSTemporaryDirectory() + "sat_bench_ref.bin"
-                try? writeStreamed(path: localCopy, totalBytes: sz, seed: UInt64(12345 + idx))
-                let localSha = try sha256File(localCopy)
-                shaMatches = (localSha == res.sha)
-                try? fm.removeItem(atPath: localCopy)
-            }
-            // Also verify size exact
-            shaMatches = shaMatches && (res.bytes == sz)
+            readSha = res.sha
+            integrityOk = (res.bytes == sz && readSha == expectedSha)
         } catch {
+            rDt = Date().timeIntervalSince(rT0)
             print("Read failed for \(label): \(error.localizedDescription)")
-            shaMatches = false
         }
 
-        // 3. Open latency (average of 20 open+close cycles on this file)
+        // Average open+close latency (20 iterations)
         var openTotalMs = 0.0
         for _ in 0..<20 {
             let t0 = CFAbsoluteTimeGetCurrent()
@@ -331,25 +323,22 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
         results.append([
             "test": label,
             "bytes": sz,
-            "write_seconds": wDt,
+            "write_seconds": (wDt * 1000).rounded() / 1000,
             "write_mb_per_s": (wMBps * 100).rounded() / 100,
-            "read_seconds_with_sha256": 0.0, // replaced below
+            "read_seconds_with_sha256": (rDt * 1000).rounded() / 1000,
             "read_mb_per_s_with_sha256": (rMBps * 100).rounded() / 100,
             "avg_open_close_ms": (avgOpenMs * 100).rounded() / 100,
-            "integrity_ok": shaMatches
+            "sha256_verified_full_stream": integrityOk,
+            "expected_sha256": expectedSha,
+            "read_sha256": readSha
         ])
-        // Fill actual read seconds derived from rMBps
-        if var last = results.last {
-            last["read_seconds_with_sha256"] = rMBps > 0 ? (Double(sz)/(1024.0*1024.0))/rMBps : 0
-            results[results.count - 1] = last
-        }
-        print(String(format: "%-8s write=%.2f MB/s  read=%.2f MB/s (SHA-256 on read)  open=%.2f ms  integrity=%@", label, wMBps, rMBps, avgOpenMs, shaMatches ? "OK" : "FAIL"))
+        print(String(format: "%-8s write=%.2f MB/s (%.2fs)  read=%.2f MB/s (%.2fs)  open=%.2f ms  SHA-256 verify=%@", label, wMBps, wDt, rMBps, rDt, avgOpenMs, integrityOk ? "PASS" : "FAIL"))
 
-        // Clean per-size file immediately to bound phone storage usage (never keep 10GB+5GB+1GB all at once)
+        // Remove size file immediately after verification to bound storage footprint
         try? fm.removeItem(atPath: path)
     }
 
-    // 10,000 small files workload (create + write 1 KB each, directory listing, open latency, delete)
+    // 10,000 small files workload
     let smallDir = testDir + "/many_small"
     try? fm.createDirectory(atPath: smallDir, withIntermediateDirectories: true)
     let N = 10_000
@@ -366,7 +355,6 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
     }
     let smallWriteDt = Date().timeIntervalSince(tSmallWrite0)
 
-    // Cold directory listing latency (TTL > 0 so second is warm; sleep > TTL for cold)
     Thread.sleep(forTimeInterval: 2.5)
     let tColdDir = CFAbsoluteTimeGetCurrent()
     let listed = (try? fm.contentsOfDirectory(atPath: smallDir).count) ?? 0
@@ -376,7 +364,6 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
     _ = try? fm.contentsOfDirectory(atPath: smallDir)
     let warmListMs = (CFAbsoluteTimeGetCurrent() - tWarmDir) * 1000.0
 
-    // Read subset of small files (250 files sequential latency)
     let tSmallRead0 = Date()
     for i in 0..<250 {
         let fd = open(smallDir + "/file_\(i).txt", O_RDONLY)
@@ -392,14 +379,15 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
     cleanTestDir(smallDir)
     let delDt = Date().timeIntervalSince(tDel0)
 
-    print(String(format: "Small files (%d): write %.1f files/s (errors=%d), cold list %.1f ms, warm list %.1f ms, avg read %.2f ms, bulk delete %.2f s", listed, Double(N)/max(smallWriteDt, 0.001), smallWriteErrors, coldListMs, warmListMs, smallReadAvgMs, delDt))
+    print(String(format: "Small files (%d listed): create+write %.1f files/s (errors=%d), cold list %.1f ms, warm list %.1f ms, avg read %.2f ms, bulk delete %.2f s", listed, Double(N)/max(smallWriteDt, 0.001), smallWriteErrors, coldListMs, warmListMs, smallReadAvgMs, delDt))
 
     results.append([
         "test": "10,000 small files",
         "files_created": N,
+        "files_listed": listed,
         "create_write_errors": smallWriteErrors,
         "files_per_second_create": (Double(N) / max(smallWriteDt, 0.0001) * 10).rounded() / 10,
-        "create_write_seconds": smallWriteDt,
+        "create_write_seconds": (smallWriteDt * 1000).rounded() / 1000,
         "cold_readdir_ms": (coldListMs * 10).rounded() / 10,
         "warm_readdir_ms": (warmListMs * 10).rounded() / 10,
         "avg_small_file_read_ms": (smallReadAvgMs * 100).rounded() / 100,
@@ -418,8 +406,8 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
         "os_version": ProcessInfo.processInfo.operatingSystemVersionString,
         "resident_memory_mb_start": (memStart * 10).rounded() / 10,
         "resident_memory_mb_end": (memEnd * 10).rounded() / 10,
-        "user_cpu_seconds": (cpuEnd.user - cpuStart.user),
-        "sys_cpu_seconds": (cpuEnd.sys - cpuStart.sys),
+        "user_cpu_seconds": ((cpuEnd.user - cpuStart.user) * 100).rounded() / 100,
+        "sys_cpu_seconds": ((cpuEnd.sys - cpuStart.sys) * 100).rounded() / 100,
         "results": results
     ]
 
@@ -430,8 +418,100 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String) -> Int32 {
     return 0
 }
 
+// Direct protocol benchmark (bypasses FUSE, talks directly to Android over TLS 1.3 via SatClientPool)
+struct DirectBenchConfig: Decodable {
+    let deviceInstallId: String
+    let expectedCertSha256: String
+    let pinnedPhonePubKeyHex: String
+    let macInstallId: String
+    let macIdentitySeedHex: String
+    let chunkSizeKB: Int
+}
+
+func runDirectBench(mountPointIgnored: String, outPath: String) -> Int32 {
+    guard let line = readLine(strippingNewline: true), let data = line.data(using: .utf8),
+          let cfg = try? JSONDecoder().decode(DirectBenchConfig.self, from: data),
+          let seed = CryptoBox.hexToBytes(cfg.macIdentitySeedHex) else {
+        print("Expected config JSON line on stdin for direct-bench")
+        return 2
+    }
+    let sem = DispatchSemaphore(value: 0)
+    var report: [String: Any] = [:]
+    Task {
+        defer { sem.signal() }
+        let pool = SatClientPool(
+            poolSize: 1,
+            preferredChunkSize: cfg.chunkSizeKB * 1024,
+            macInstallId: cfg.macInstallId,
+            macSeed32: seed,
+            pinnedPhonePubKeyHex: cfg.pinnedPhonePubKeyHex.isEmpty ? nil : cfg.pinnedPhonePubKeyHex,
+            targetProvider: {
+                let (ep, _, _) = try await BonjourDiscovery.resolveEndpoint(forInstallId: cfg.deviceInstallId, timeout: 12)
+                return (ep, cfg.expectedCertSha256)
+            }
+        )
+        do {
+            try await pool.connectAll()
+            // Write 100 MB via OPEN/WRITE RPC chunks
+            let total: UInt64 = 100 * 1024 * 1024
+            let chunkSz = 2 * 1024 * 1024
+            var chunk = Data(count: chunkSz)
+            chunk.withUnsafeMutableBytes { raw in
+                let p = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                for k in 0..<raw.count { p[k] = UInt8((k * 13 + k / 7) % 251) }
+            }
+            let remotePath = "/SAT_Bench_DirectTest_100m.bin"
+            let (wh, _, _) = try await pool.open(path: remotePath, darwinFlags: Int32(O_WRONLY | O_CREAT | O_TRUNC), conflictPolicy: .replace)
+            var off: UInt64 = 0
+            let wt0 = Date()
+            while off < total {
+                _ = try await pool.write(handleId: wh, offset: off, data: chunk)
+                off += UInt64(chunk.count)
+            }
+            _ = try? await pool.flush(handleId: wh)
+            _ = try? await pool.release(handleId: wh, commit: true)
+            let wDt = Date().timeIntervalSince(wt0)
+            let wMBps = Double(total) / (1024.0 * 1024.0) / max(wDt, 0.0001)
+
+            let (rh, rinfo, _) = try await pool.open(path: remotePath, darwinFlags: Int32(O_RDONLY), conflictPolicy: .fail)
+            var roff: UInt64 = 0
+            var readTotal: UInt64 = 0
+            let rt0 = Date()
+            while roff < UInt64(rinfo.size) {
+                let data = try await pool.readData(handleId: rh, offset: roff, count: min(chunkSz, Int(UInt64(rinfo.size) - roff)))
+                if data.isEmpty { break }
+                readTotal += UInt64(data.count)
+                roff += UInt64(data.count)
+            }
+            let rDt = Date().timeIntervalSince(rt0)
+            let rMBps = Double(readTotal) / (1024.0 * 1024.0) / max(rDt, 0.0001)
+            _ = try? await pool.release(handleId: rh, commit: false)
+            try? await pool.unlink(remotePath)
+
+            report = [
+                "direct_protocol_write_100mb_mb_per_s": (wMBps * 100).rounded() / 100,
+                "direct_protocol_read_100mb_mb_per_s": (rMBps * 100).rounded() / 100,
+                "direct_write_seconds": (wDt * 1000).rounded() / 1000,
+                "direct_read_seconds": (rDt * 1000).rounded() / 1000,
+                "bytes_read": readTotal
+            ]
+            print("Direct protocol RPC (no FUSE) 100 MB: write=\(wMBps) MB/s, read=\(rMBps) MB/s")
+        } catch {
+            report = ["error": error.localizedDescription]
+            print("Direct bench failed: \(error.localizedDescription)")
+        }
+    }
+    _ = sem.wait(timeout: .now() + 600)
+    if let d = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+        try? d.write(to: URL(fileURLWithPath: outPath))
+        print("Direct bench JSON written to \(outPath)")
+    }
+    return report["error"] != nil ? 1 : 0
+}
+
 // MARK: - CLI Entry
 
+setvbuf(stdout, nil, _IONBF, 0)
 let args = CommandLine.arguments
 if args.count >= 3 && args[1] == "fs-test" {
     let keep = args.contains("--keep")
@@ -446,6 +526,10 @@ if args.count >= 3 && args[1] == "fs-test" {
         out = args[idx + 1]
     }
     exit(runBench(mountPoint: args[2], maxSizeGiB: maxGiB, outPath: out))
+} else if args.count >= 2 && args[1] == "direct-bench" {
+    var out = "direct_bench_results.json"
+    if let idx = args.firstIndex(of: "--out"), idx + 1 < args.count { out = args[idx + 1] }
+    exit(runDirectBench(mountPointIgnored: "", outPath: out))
 } else if args.count >= 3 && args[1] == "clean-test" {
     cleanTestDir((args[2] as NSString).appendingPathComponent("SAT_Test"))
     cleanTestDir((args[2] as NSString).appendingPathComponent("SAT_Bench"))

@@ -217,7 +217,19 @@ static int sat_access_c(const char *path, int mode) {
     return g_ops.access(g_ops.ctx, path, mode);
 }
 
+static void *sat_init_c(struct fuse_conn_info *conn, struct fuse_config *cfg) {
+    (void)conn;
+    if (cfg) {
+        cfg->entry_timeout = 1.0;     // Short entry cache TTL: new/renamed items appear quickly in Finder
+        cfg->negative_timeout = 0.0;  // Never cache negative ENOENT lookups (avoids stale misses right after create/mkdir)
+        cfg->attr_timeout = 1.5;      // Keep attribute TTL consistent with server-side cache TTL
+        cfg->intr = 1;                // Allow interrupting slow network I/O requests
+    }
+    return NULL;
+}
+
 static struct fuse_operations g_fuse_ops = {
+    .init = sat_init_c,
     .getattr = sat_getattr_c,
     .setattr = sat_setattr_c,
     .mkdir = sat_mkdir_c,
