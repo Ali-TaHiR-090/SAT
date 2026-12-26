@@ -546,6 +546,36 @@ func handleCommand(_ cmd: [String: Any]) -> [String: Any] {
             app.activate(options: .activateIgnoringOtherApps)
         }
         Thread.sleep(forTimeInterval: 0.5)
+    case "press_ax":
+        let target = cmd["text"] as? String ?? ""
+        let roleWanted = cmd["role"] as? String
+        let pid = cmd["pid"] as? Int32
+        let apps = pid != nil ? NSWorkspace.shared.runningApplications.filter { $0.processIdentifier == pid! } : [NSWorkspace.shared.frontmostApplication].compactMap { $0 }
+        var found = false
+        outerPress: for app in apps {
+            let ax = AXUIElementCreateApplication(app.processIdentifier)
+            var all: [[String: Any]] = []
+            collectRawElements(ax, depth: 0, maxDepth: 16, out: &all)
+            for item in all {
+                guard let elObj = item["element"] else { continue }
+                let el = unsafeDowncast(elObj as AnyObject, to: AXUIElement.self)
+                let role = (axValueAttr(el, kAXRoleAttribute) as? String) ?? ""
+                if let rw = roleWanted, role != rw { continue }
+                var labels: [String] = []
+                for attr in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] {
+                    if let s = axValueAttr(el, attr) as? String, !s.isEmpty { labels.append(s) }
+                    else if let a = axValueAttr(el, attr) as? NSAttributedString, !a.string.isEmpty { labels.append(a.string) }
+                }
+                if labels.contains(where: { $0 == target || $0.localizedCaseInsensitiveCompare(target) == .orderedSame }) {
+                    let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+                    resp["pressed"] = labels.first ?? target
+                    resp["axError"] = Int(err.rawValue)
+                    found = (err == .success)
+                    break outerPress
+                }
+            }
+        }
+        resp["ok"] = found
     case "click":
         if let x = (cmd["x"] as? NSNumber)?.doubleValue, let y = (cmd["y"] as? NSNumber)?.doubleValue {
             clickAt(x: CGFloat(x), y: CGFloat(y), double: (cmd["double"] as? Bool) ?? false)

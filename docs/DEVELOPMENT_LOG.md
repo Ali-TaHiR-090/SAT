@@ -86,3 +86,65 @@ This log records real development milestones, bugs found on hardware, and verifi
   - Removed deprecated `android-actions/setup-android@v3` (it runs removed legacy `sdkmanager tools` which fails on modern command-line tools). Use runner's preinstalled `$ANDROID_HOME` and call `sdkmanager` directly.
   - **Android CI passed on GitHub** (`conclusion: success`): unit tests, debug APK, secret-signed release APK verified by `apksigner` and uploaded.
   - macOS CI runner labels: `macos-14` is retired (`annotation: configuration 'macos-14-arm64-us-default' is not supported` — instant 1s cancellation); `macos-latest`/`macos-15` arm64 standard runners stayed unassigned in queue on this account. Switched to **`macos-15-intel`** (x64 Intel standard runner) cross-compiling `ARCHS=arm64` (macFUSE `libfuse3` universal includes arm64) — picked up runner immediately and progressed through build steps.
+
+## 2026-12-26 — CI Green, FSKit Metadata Storm Diagnosis & Cache Fixes
+
+- **macOS CI green** on `macos-15-intel` (run for commit `a03e308`, 3m07s): fixed global `ARCHS: arm64` pin in `macos/project.yml` that made `SATTests` ineligible on Intel runners (`arch:x86_64h` destination rejected with "set Architectures to Standard Architectures"). Removed global `ARCHS` override so `$(ARCHS_STANDARD)` applies, kept `ARCHS=arm64 ONLY_ACTIVE_ARCH=YES` explicitly on release product builds and verified embedded `satfs` slice with `lipo -info` in CI. Tests run with `-destination "platform=macOS,arch=${HOST_ARCH}"`. Both macOS and Android CI workflows now pass on GitHub.
+- **Metadata performance root-cause analysis (real hardware, 1,000-file folder `SAT_DirProbe` created via ADB for read-only probing)**:
+  - Raw `opendir`/`readdir` of 1,000 entries over FUSE measured **~0.5–0.6 s cold, ~0.12 s warm**, while `lstat` of those 1,000 files took **31.5 s** on the pre-fix engine.
+  - Per-callback counters in `satfs` (gated behind `SATFS_DEBUG_STATS` env var) revealed two client-side issues:
+    1. `satfuse.c` discarded `FUSE_READDIR_PLUS` and called `filler(..., flags=0)`. Per `fuse.h`, attribute fields passed to `filler` are ignored without `FUSE_FILL_DIR_PLUS` ("It is okay to set FUSE_FILL_DIR_PLUS if FUSE_READDIR_PLUS is not set").
+    2. FSKit on macOS 27 calls `access` **multiple times per `lstat`** (with FSKit action bitmasks like `mode=557060`, `2049`, including W_OK-ish bits, not plain POSIX flags) and lazily materializes `FSItem` objects on first directory touch. `handleAccess` previously sent an uncached `ACCESS`/`STAT` RPC over Wi-Fi on nearly every call (~10 ms Wi-Fi RTT; ICMP baseline on this LAN measured ~6.1 ms avg), causing rolling cache TTL expiry and thousands of serialized RPCs.
+  - **Fixes applied**:
+    - `readdir_fill_trampoline` passes `FUSE_FILL_DIR_PLUS` whenever `attr != NULL`.
+    - `handleAccess` serves from any cached `EntryInfo` (existence already known from listing/stat; actual `open`/`read`/`write`/`unlink` still hit phone authoritatively and `handleGetattr` self-heals `NOENT`); on cache miss it fetches `EntryInfo` via `stat` and caches it.
+    - `statfs` cached for 15 s (FSKit/Finder polls `statfs` frequently in background).
+    - Coherent metadata cache TTLs: `entry_timeout = 15.0`, `attr_timeout = 15.0` in `satfuse.c` and default `AppPreferences.cacheTtlSeconds = 15.0` (configurable 0–30 s). `negative_timeout` remains `0.0`. Explicit local create/unlink/rename/mkdir/write invalidation and `NOENT` cache self-healing remain in place.
+  - **Measured effect on 1,000 files**: once cached in FSKit, 1,000 `lstat` calls drop from ~10.3 s (and ~31.5 s initial pass) to **~0.25 s**. First-touch enumeration still includes FSKit's internal `FSItem` materialization (~10 ms/item in FSKit itself with zero Wi-Fi RPCs, verified by `access_hit == cb_access` deltas).
+- **Benchmark scope adjusted per user instruction**:
+  - 10 GB benchmark cancelled and omitted at user request (5 GB had **already completed with full-stream SHA-256 PASS** on measured run: write **14.13 MB/s (362.34 s)**, read **18.62 MB/s (275.00 s)**, open **35.67 ms** — >4 GiB proves no 32-bit offset overflow).
+  - Small-file count reduced from 10,000 to **1,000 default** (`--small-files N` configurable).
+  - Fixed `satbench` `runBench` to return `allOk ? 0 : 1` (previously computed `allOk` but unconditionally returned `0`) and serialize `"all_ok"` in JSON. Added `--small-files` flag and unique per-run `SAT_Bench_<epoch>` directory (avoids stale-cache collisions with prior runs).
+- Added `window_screenshot` / `list_sc_windows` to `SATFinderDriver` using `SCContentFilter(desktopIndependentWindow:)` with explicit `cfg.width`/`cfg.height` from `filter.contentRect * pointPixelScale` (fixes `1920x1080` default letterboxing and background-window bleed in README screenshots).
+
+## 2026-12-26 — Physical Reliability, Security, and Release Artifact Verification
+
+### Reliability and network interruption (debug phone APK + final-caching Mac engine)
+- **Phone screen off (`mWakefulness=Dozing`)**: FGS stayed `isForeground=true`, PID unchanged. 8 MB file generated on phone via ADB (never cached on Mac) copied from `/Volumes/Samsung Galaxy A25` in **0.84 s** with **SHA-256 exact match**. Screen wake returned `mWakefulness=Awake`.
+- **Phone Wi-Fi toggled OFF 20 s** via phone-local `nohup` script (`svc wifi disable; sleep 20; svc wifi enable`; phone log `21:46:55 disable`, `21:47:15 enable`):
+  - Wi-Fi confirmed unreachable via ICMP from Mac at `t=4.6 s`. Cached `ls` at `t=10.2 s` returned in **0.0 s**.
+  - Wi-Fi ping reachable again at `t=25.7 s`. First uncached `ls` at `t=25.9 s` returned `Input/output error` immediately (no hang). Second `ls` at `t=29.0 s` succeeded (`0.1 s`) — **transparent recovery on the same mount in 3.3 s after link return**, `satfs` process never restarted.
+  - `satbench fs-test` on the recovered mount: **11/11 pass**.
+- **Android app force-stop & relaunch**: Mac UI `Unmount` clean; `am force-stop app.sat.android.debug` then relaunch activity; Mac `Connect & Mount` mounted **without re-pairing**, `fs-test` **11/11 pass**.
+- **Mac app remembered device across full quit & plain relaunch** (no `--e2e-*` flags): auto-connected pool (`Paired · Connected`), UI button `Connect & Mount` mounted in <3 s via `AXPress` with zero re-pairing. (CGEvent coordinate clicks at screen points did not trigger SwiftUI buttons reliably in this window environment — native `AXPress` (`press_ax` added to `SATFinderDriver`) worked immediately; test harness detail, not product bug.)
+- **Finder Eject**: real Finder `File → Eject` menu (`pressMenu` AX press) unmounted volume cleanly (`/Volumes` only `Macintosh HD`, `satfs` exited cleanly).
+- **Phone Revoke (security)**: on phone UI tapped `Revoke` → confirmation dialog `Revoke foen's MacBook Air?` → confirmed. Phone displayed toast `foen's MacBook Air revoked.` and `No Macs paired yet`.
+  - Volume had already been mounted at revoke time: subsequent `ls` on mount **immediately failed (`rc=1`)** because `SatServer.currentAuthorizedMac` checks `paired.findByInstallId` on **every RPC frame**, not only at socket auth.
+  - Mac clean unmount worked afterwards; remount attempt rejected — Mac UI banner `Mount failed: This Mac is not paired with this phone (or was revoked)`, status `Error: This Mac is not paired with this phone (or was revoked)`.
+  - Re-pairing from scratch restored access (see below).
+
+### Final Release artifacts verified on hardware
+- Android label fix: `"Open App Battery Settings (set Unrestricted)"` → `"Open App Battery Settings"` (eliminated second-line vertical clipping on narrow screens). Rebuilt `assembleRelease` + `testDebugUnitTest` (`BUILD SUCCESSFUL`), `apksigner verify` v2 signature OK, signer cert SHA-256 `3fa3240b6869c644c19d3a788885dc343b10d43931977047d7cf255bdd4c0de2`.
+- Installed **signed release APK** `app.sat.android` (`SAT-0.1.0-android.apk`) on Galaxy A25 alongside debug (debug force-stopped). Enabled `MANAGE_EXTERNAL_STORAGE` via official Settings UI toggle (`appops` = `allow`), granted `POST_NOTIFICATIONS`, added to deviceidle whitelist. Server `RUNNING` on port 47654 listening (`netstat`), Bonjour advertising.
+- Full clean Mac↔Release-APK pairing via `SAT --e2e-pair`: Mac computed SAS **`302027`**, Android screen showed **`3 0 2 0 2 7`** (matched visually on screencap), tapped `Allow & Pair` on phone, Mac reported `{"ok": true, "mounted": true, "path": "/Volumes/Samsung Galaxy A25", "installId": "937bbb2b-..."}`.
+- `satbench fs-test` against Release APK mount: **11/11 pass**.
+- Transfer Manager `--e2e-xfer-test` against Release APK (`pairedDevices` pruned to release installId after backing up JSON): **7/7 checks pass, `ok: true`, `failures: []`** (`benchmarks/results/transfer_manager_release_e2e.json`).
+- Installed DMG's `SAT.app` to `/Applications/SAT.app` (`codesign --verify --deep --strict` PASS, both `SAT` and `satfs` `arm64`, Apple Development `DD38FDZ6KC`).
+- Found & fixed a real Release-only mount preconnect flake: `satfs` `connectAll()` spawned **6 concurrent `BonjourDiscovery.resolveEndpoint` `NWBrowser` instances** for the same installId; intermittent mDNS lookup timeouts caused one slot to fail and `satfs` to exit with code 3 before mounting, while `AppViewModel.onTermination` overwrote the specific stdout error banner with generic `"helper exited with code 3"`.
+  - Fixed `macos/FUSEHelper/main.swift` to resolve one Bonjour endpoint for initial pool connect (reused via thread-safe `SharedEndpointBox` during initial bulk connect) and retry once with fresh Bonjour lookup on failure; log pre-connect errors to stderr too.
+  - Fixed `AppViewModel` `onTermination` so an already-reported `error` message from the helper is preserved in the banner rather than clobbered by exit-code message.
+  - Rebuilt Release DMG (`hdiutil verify` VALID, SHA-256 `7a7269c119376d5ec4099293c7d26de18bcb9dd5850b85f04e8e0c6a730f821e`), reinstalled `/Applications/SAT.app`, launched normally via `open -a`, mounted from UI at `/Volumes/Samsung Galaxy A25` and `satbench fs-test` **11/11 pass** on full **Release Mac app + Release APK** stack.
+
+### Final shortened benchmark results (final optimized engine, exit code 0, `all_ok: true`)
+- 1 KB: write 0.11 s, read 0.03 s, open 20.65 ms, SHA-256 PASS
+- 1 MB: write 4.39 MB/s, read 10.43 MB/s, open 21.65 ms, SHA-256 PASS
+- 100 MB: write 17.02 MB/s (5.88 s), read 22.15 MB/s (4.51 s), open 19.89 ms, SHA-256 PASS
+- 1 GB: write 17.34 MB/s (59.06 s), read 18.88 MB/s (54.25 s), open 24.55 ms, SHA-256 PASS
+- 5 GB (earlier full-ladder run, verbatim stdout): write 14.13 MB/s (362.34 s), read 18.62 MB/s (275.00 s), open 35.67 ms, SHA-256 PASS
+- 1,000 small files: 6.3 files/s create (0 errors, 159.53 s), cold list **694.5 ms**, warm list **296.3 ms**, avg read **44.47 ms**, bulk delete **48.98 s** (1,000/1,000 listed).
+- Battery during final run: 36% before (last periodic sample 21:28:29, 30.6 °C) to 35% after (30.7 °C). Phone RSS after run ~153,712 KB.
+
+### Cleanup & remaining honest non-tested items
+- Restored phone `screen_off_timeout` to original `120000` ms (verified via `settings get`).
+- Removed only our own test folders/scripts on phone (`SAT_Demo`, `SAT_Test`, `SAT_Bench_*`, `SAT_DirProbe`, `ui.xml`, `/data/local/tmp/sat_wifi_bounce*`); left pre-existing phone folders (`1b362493...` dated Dec 14) untouched.
+- User asked to skip remaining UI tests (`"skip the UI tests"`): further Quick Look/Finder UI recaptures and Mac sleep/wake UI-coordinated test were not run. Android emulator tests were not run (physical Galaxy A25 used throughout). Notarization with Apple Developer ID not performed (no paid Developer ID credentials; documented honestly).

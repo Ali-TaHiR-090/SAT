@@ -10,7 +10,7 @@ Benchmarks are run by the compiled native Swift binary **`satbench`** (`macos/Be
 
 ## Workloads
 
-`satbench bench <mountpoint> --max-gib N --out <file.json>` runs:
+`satbench bench <mountpoint> --max-gib N --small-files M --out <file.json>` runs (defaults: `--max-gib 5`, `--small-files 1000`):
 
 | Workload | Size / Count | Measurements |
 |---|---|---|
@@ -18,9 +18,11 @@ Benchmarks are run by the compiled native Swift binary **`satbench`** (`macos/Be
 | Small document | 1 MB | Same |
 | Medium file | 100 MB | Same |
 | Large file | 1 GB | Same |
-| Very large file | 5 GB | Same (supports >4 GiB offsets) |
-| Maximum stress test | 10 GB (where storage and `--max-gib` permit) | Same |
-| Small file workload | 1,000 files × 1 KB by default (`--small-files 10000` for 10,000) | Create+write files/s & errors, cold `readdir` latency (after 2.5 s cache TTL expiry), warm `readdir` latency, avg small-file read latency (250 samples), bulk delete time |
+| Very large file | 5 GB (default maximum) | Same — **>4 GiB, so it verifies there is no 32-bit file-offset truncation/overflow** |
+| Maximum stress test (optional) | 10 GB (`--max-gib 10`) | Same. **Skipped in the recorded v0.1.0 run at the user's explicit request** to save time (5 GB had already completed with SHA-256 PASS); tool supports running it any time. |
+| Small file workload | **1,000 files × 1 KB by default** (`--small-files N` configurable up to 10,000+) | Create+write files/s & errors, cold `contentsOfDirectory` listing latency (fresh uncached directory), warm immediate repeat listing, avg small-file open+read latency (250 samples), bulk delete time |
+
+> **Why 1,000 small files instead of 10,000 in the v0.1.0 recorded run?** The user asked to shorten the 10,000-file run after observing its creation stage (~5 files/s). Per-file create+close is dominated by Android flash write durability on each individual file (and FSKit item instantiation on Mac), so 10,000 files scales linearly to ~30+ minutes. Reducing the count to 1,000 changes sample size, not the per-operation code path or concurrency model; `--small-files 10000` reproduces the full 10,000-file workload.
 
 ### Data integrity verification
 
@@ -55,9 +57,15 @@ cd macos
 xcodegen generate
 xcodebuild -project SAT.xcodeproj -scheme satbench -configuration Release build CODE_SIGNING_ALLOWED=NO
 
-# Mount phone in SAT first, then run with clean environment:
+# Mount phone in SAT first, then run with clean environment (defaults: 5 GiB max, 1,000 small files):
 env -i HOME="$HOME" PATH=/usr/bin:/bin:/sbin TMPDIR=/tmp \
-  <path-to>/Release/satbench bench "/Volumes/Samsung Galaxy A25" --max-gib 10 --out ../benchmarks/results/bench_full_10gb.json
+  <path-to>/Release/satbench bench "/Volumes/Samsung Galaxy A25" --max-gib 5 --small-files 1000 --out ../benchmarks/results/bench.json
+
+# Optional full 10 GiB + 10,000 small-file stress run (same code path, longer duration):
+env -i HOME="$HOME" PATH=/usr/bin:/bin:/sbin TMPDIR=/tmp \
+  <path-to>/Release/satbench bench "/Volumes/Samsung Galaxy A25" --max-gib 10 --small-files 10000 --out ../benchmarks/results/bench_full_10gb.json
 ```
+
+`satbench` exits `0` only when `all_ok` is true (every size write+read full-stream SHA-256 matches and small-file `files_listed == N` with `0` create errors); otherwise it exits non-zero and records `"all_ok": false` in the JSON.
 
 Leave the machine idle during runs (no compiles, downloads, or other Wi-Fi transfers) to avoid contention.

@@ -1,0 +1,7 @@
+SAT Benchmark — mount: /Volumes/Samsung Galaxy A25, max file size: 10 GiB
+1 KB: write=0.00 MB/s (0.21s)  read=0.02 MB/s (0.04s)  open=39.13 ms  SHA-256 verify=PASS
+1 MB: write=2.91 MB/s (0.34s)  read=7.10 MB/s (0.14s)  open=38.62 ms  SHA-256 verify=PASS
+100 MB: write=14.10 MB/s (7.09s)  read=20.56 MB/s (4.86s)  open=34.89 ms  SHA-256 verify=PASS
+1 GB: write=14.52 MB/s (70.54s)  read=20.15 MB/s (50.82s)  open=31.77 ms  SHA-256 verify=PASS
+5 GB: write=14.13 MB/s (362.34s)  read=18.62 MB/s (275.00s)  open=35.67 ms  SHA-256 verify=PASS
+[10 GB run stopped by user request before completion to save time — remaining tail not reported as a measurement]

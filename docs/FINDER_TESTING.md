@@ -62,3 +62,8 @@ Notes on native macOS behavior observed during testing:
 - **Single-file conflict dialog on macOS** uses buttons **`Keep Both` / `Stop` / `Replace`** (no `Skip` button — macOS only shows `Skip`/`Apply to all` for multi-item batch conflicts). All three SAT conflict policies (`Replace`, `Skip`, `Keep Both`) are additionally exposed and verified in SAT's Transfer Manager UI and engine tests.
 - `.TemporaryItems/NSIRD_...` staging used by macOS `NSFileManager` / `NSFileCoordinator` is supported and exercised during Finder operations.
 - Testing on clean Finder windows without overlapping other apps was important: synthetic keyboard/mouse events go to the frontmost window, and our harness needed correct macOS virtual keycodes (`N` = 45, `C` = 8, `V` = 9, `Return` = 36, `Delete` = 51) with clean modifier release on `keyUp`.
+
+## 2026-12-26 — Additional Finder unmount test and scope note
+
+- **Finder `File → Eject "Samsung Galaxy A25"`** (driven via Accessibility `AXMenu` press on the real Finder menu): **PASS**. Volume unmounted cleanly, `/Volumes` contained only `Macintosh HD` and `satfs` exited cleanly with no orphaned mount.
+- Subsequent Quick Look / extra Finder UI recaptures were skipped per explicit user instruction ("skip the UI tests"). Earlier verified rows in the table above remain valid on physical hardware.

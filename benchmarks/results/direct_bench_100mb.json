@@ -1,0 +1,7 @@
+{
+  "bytes_read" : 104857600,
+  "direct_protocol_read_100mb_mb_per_s" : 20.879999999999999,
+  "direct_protocol_write_100mb_mb_per_s" : 19.489999999999998,
+  "direct_read_seconds" : 4.7889999999999997,
+  "direct_write_seconds" : 5.1319999999999997
+}

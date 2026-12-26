@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import SATCore
 
 // SAT FUSE helper entry point (`satfs`).
@@ -73,6 +74,15 @@ let mountPoint = config.mountPoint.isEmpty ? "/Volumes/\(volumeName)" : config.m
 let pinnedCertHex = config.expectedCertSha256.lowercased()
 let installId = config.deviceInstallId
 
+final class SharedEndpointBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var endpoint: NWEndpoint?
+
+    func get() -> NWEndpoint? { lock.lock(); defer { lock.unlock() }; return endpoint }
+    func set(_ e: NWEndpoint?) { lock.lock(); endpoint = e; lock.unlock() }
+}
+let sharedEndpoint = SharedEndpointBox()
+
 let pool = SatClientPool(
     poolSize: config.poolSize,
     preferredChunkSize: config.chunkSizeKB * 1024,
@@ -80,28 +90,54 @@ let pool = SatClientPool(
     macSeed32: seed,
     pinnedPhonePubKeyHex: config.pinnedPhonePubKeyHex.isEmpty ? nil : config.pinnedPhonePubKeyHex,
     targetProvider: {
-        // Always resolve via Bonjour by persistent device UUID (follows IP changes automatically),
-        // and always pin TLS to the cert hash recorded at pairing time.
-        let (endpoint, _, _) = try await BonjourDiscovery.resolveEndpoint(forInstallId: installId, timeout: 10)
+        // Reuse one Bonjour-resolved endpoint for bulk pool connect so 6 sockets do not race 6 mDNS browsers.
+        // On later reconnects (or retry below after failure), always resolve fresh by installId to follow IP changes.
+        if let ep = sharedEndpoint.get() {
+            return (ep, pinnedCertHex)
+        }
+        let (endpoint, _, _) = try await BonjourDiscovery.resolveEndpoint(forInstallId: installId, timeout: 12)
+        sharedEndpoint.set(endpoint)
         return (endpoint, pinnedCertHex)
     }
 )
 
-// Pre-connect pool before mounting so mount never succeeds against an unreachable/unpaired device
-let preconnectSem = DispatchSemaphore(value: 0)
-var preconnectError: Error?
-Task {
-    do {
-        try await pool.connectAll()
-    } catch {
-        preconnectError = error
+// Pre-connect pool before mounting so mount never succeeds against an unreachable/unpaired device.
+// Attempt 1 uses one freshly resolved Bonjour endpoint for all pool slots; on failure retry once with fresh lookup.
+func preconnectOnce() -> Error? {
+    let sem = DispatchSemaphore(value: 0)
+    let box = ErrorBox()
+    Task {
+        do {
+            try await pool.connectAll()
+        } catch {
+            box.error = error
+        }
+        sem.signal()
     }
-    preconnectSem.signal()
+    _ = sem.wait(timeout: .now() + 35)
+    return box.error
 }
-_ = preconnectSem.wait(timeout: .now() + 30)
+
+final class ErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _err: Error?
+    var error: Error? {
+        get { lock.lock(); defer { lock.unlock() }; return _err }
+        set { lock.lock(); _err = newValue; lock.unlock() }
+    }
+}
+
+sharedEndpoint.set(nil)
+var preconnectError = preconnectOnce()
+if preconnectError != nil {
+    pool.closeAll()
+    sharedEndpoint.set(nil)
+    preconnectError = preconnectOnce()
+}
 
 if let err = preconnectError {
     let msg = (err as? LocalizedError)?.errorDescription ?? err.localizedDescription
+    logErr("Pre-connect/authenticate to phone failed: \(msg)")
     out.send(["type": "error", "message": "Could not connect/authenticate to phone before mount: \(msg)"])
     exit(3)
 }

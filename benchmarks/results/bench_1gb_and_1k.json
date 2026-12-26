@@ -1,0 +1,74 @@
+{
+  "all_ok" : true,
+  "host" : "foens-macbook-air.local",
+  "max_size_gib" : 1,
+  "mountPoint" : "\/Volumes\/Samsung Galaxy A25",
+  "os_version" : "Version 27.3 (Build 26C62)",
+  "resident_memory_mb_end" : 5.0999999999999996,
+  "resident_memory_mb_start" : 3.8999999999999999,
+  "results" : [
+    {
+      "avg_open_close_ms" : 20.649999999999999,
+      "bytes" : 1024,
+      "expected_sha256" : "3e345818f130e71501945e9593762c11acf2b7d02780dac87d815523bf49460e",
+      "read_mb_per_s_with_sha256" : 0.040000000000000001,
+      "read_seconds_with_sha256" : 0.025999999999999999,
+      "read_sha256" : "3e345818f130e71501945e9593762c11acf2b7d02780dac87d815523bf49460e",
+      "sha256_verified_full_stream" : true,
+      "test" : "1 KB",
+      "write_mb_per_s" : 0.01,
+      "write_seconds" : 0.105
+    },
+    {
+      "avg_open_close_ms" : 21.649999999999999,
+      "bytes" : 1048576,
+      "expected_sha256" : "ffa1d98216bd628e670177218f212ce01934446c4438a372ff305719bbfbb724",
+      "read_mb_per_s_with_sha256" : 10.43,
+      "read_seconds_with_sha256" : 0.096000000000000002,
+      "read_sha256" : "ffa1d98216bd628e670177218f212ce01934446c4438a372ff305719bbfbb724",
+      "sha256_verified_full_stream" : true,
+      "test" : "1 MB",
+      "write_mb_per_s" : 4.3899999999999997,
+      "write_seconds" : 0.22800000000000001
+    },
+    {
+      "avg_open_close_ms" : 19.890000000000001,
+      "bytes" : 104857600,
+      "expected_sha256" : "8184a0d6cf3993004cd3dc7395b60dc63daf404fdbe6872fc4477d7973e98a7b",
+      "read_mb_per_s_with_sha256" : 22.149999999999999,
+      "read_seconds_with_sha256" : 4.5149999999999997,
+      "read_sha256" : "8184a0d6cf3993004cd3dc7395b60dc63daf404fdbe6872fc4477d7973e98a7b",
+      "sha256_verified_full_stream" : true,
+      "test" : "100 MB",
+      "write_mb_per_s" : 17.02,
+      "write_seconds" : 5.8760000000000003
+    },
+    {
+      "avg_open_close_ms" : 24.550000000000001,
+      "bytes" : 1073741824,
+      "expected_sha256" : "cfea31dea85cc68e95712192dd8a3e9ded8979db3ea6041c0b233fccc23ff092",
+      "read_mb_per_s_with_sha256" : 18.879999999999999,
+      "read_seconds_with_sha256" : 54.25,
+      "read_sha256" : "cfea31dea85cc68e95712192dd8a3e9ded8979db3ea6041c0b233fccc23ff092",
+      "sha256_verified_full_stream" : true,
+      "test" : "1 GB",
+      "write_mb_per_s" : 17.34,
+      "write_seconds" : 59.055
+    },
+    {
+      "avg_small_file_read_ms" : 44.469999999999999,
+      "bulk_delete_seconds" : 48.979999999999997,
+      "cold_readdir_ms" : 694.5,
+      "create_write_errors" : 0,
+      "create_write_seconds" : 159.52699999999999,
+      "files_created" : 1000,
+      "files_listed" : 1000,
+      "files_per_second_create" : 6.2999999999999998,
+      "test" : "1000 small files",
+      "warm_readdir_ms" : 296.30000000000001
+    }
+  ],
+  "sys_cpu_seconds" : 1.01,
+  "timestamp" : "2026-12-26T16:39:40Z",
+  "user_cpu_seconds" : 1.3600000000000001
+}

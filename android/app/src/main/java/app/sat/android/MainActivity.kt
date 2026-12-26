@@ -328,7 +328,7 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         })
-        bcBody.addView(styledButton("Open App Battery Settings (set Unrestricted)", filled = false) {
+        bcBody.addView(styledButton("Open App Battery Settings", filled = false) {
             try {
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             } catch (_: Exception) { }

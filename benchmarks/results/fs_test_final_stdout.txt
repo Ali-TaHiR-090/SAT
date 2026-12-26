@@ -1,0 +1,15 @@
+=== FS-TEST ===
+SAT Native Filesystem Test — mount: /Volumes/Samsung Galaxy A25
+PASS: Create root test directory
+PASS: Write + read small text file
+PASS: Rename and move across directories
+PASS: RMDIR on non-empty directory fails with ENOTEMPTY
+PASS: Overwrite longer file shrinks to exact new size
+PASS: Random-access pread/pwrite at offset 32760
+PASS: 16 MB binary write + read hash verified
+PASS: 4 concurrent 8 MB file writes
+PASS: UTF-8 filename create/read
+PASS: Modification timestamp set via SETATTR
+PASS: Clean removal of all test files/directories
+
+FS-TEST SUMMARY: 11 passed, 0 failed

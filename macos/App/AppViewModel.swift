@@ -763,6 +763,8 @@ final class AppViewModel: ObservableObject {
         }
         let mountPoint = MountSession.findAvailableMountPoint(volumeName: device.displayName)
         let session = MountSession(deviceInstallId: installId, deviceDisplayName: device.displayName, mountPoint: mountPoint)
+        final class SessionErrRef { var msg: String? }
+        let sessionErr = SessionErrRef()
 
         session.onEvent = { [weak self] obj in
             Task { @MainActor [weak self] in
@@ -785,6 +787,7 @@ final class AppViewModel: ObservableObject {
                     }
                 case "error":
                     let msg = obj["message"] as? String ?? "Filesystem error"
+                    sessionErr.msg = msg
                     self.statusBanner = msg
                 default:
                     break
@@ -809,7 +812,11 @@ final class AppViewModel: ObservableObject {
                     self.deviceStates[installId] = .idle
                 }
                 if !wasRequested && exitCode != 0 {
-                    self.statusBanner = "\(device.displayName) volume unmounted (helper exited with code \(exitCode))"
+                    if let em = sessionErr.msg {
+                        self.statusBanner = em
+                    } else {
+                        self.statusBanner = "\(device.displayName) volume unmounted (helper exited with code \(exitCode))"
+                    }
                 }
             }
         }

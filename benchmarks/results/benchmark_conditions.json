@@ -1,0 +1,44 @@
+{
+  "phone": {
+    "model": "SM-A256E",
+    "android_release": "17",
+    "sdk": "37",
+    "one_ui_version_code": "90000",
+    "wifi_ssid": "Flash-Home",
+    "wifi_standard": "802.11ac",
+    "wifi_band_mhz": 5745,
+    "wifi_link_speed_mbps": 433,
+    "wifi_rssi_dbm": -28,
+    "phone_ip": "192.168.1.6",
+    "wlan0_ipv4": "192.168.1.6/24"
+  },
+  "mac": {
+    "model": "MacBookAir10,1",
+    "cpu": "Apple M1",
+    "ram_gib": 8,
+    "os": "macOS 27.3 (26C62)"
+  },
+  "network_latency_icmp_ping_to_phone": {
+    "packets": 20,
+    "loss_pct": 0,
+    "min_ms": 5.197,
+    "avg_ms": 6.138,
+    "max_ms": 8.076
+  },
+  "mount": "/dev/disk4s1 on /Volumes/Samsung Galaxy A25 (macfuse, local, nodev, nosuid, noowners, noatime, fskit)",
+  "battery_start_of_full_day_bench_pct": 58,
+  "final_short_run_battery": {
+    "before_level_pct": 36,
+    "before_sample_note": "Last periodic ACTION_BATTERY_CHANGED sample before 21:33:50 local run start (sampled 12-26 21:28:29, 30.6 C)",
+    "before_temp_c": 30.6,
+    "after_level_pct": 35,
+    "after_temp_c": 30.7,
+    "phone_total_rss_kb_after": 153712
+  },
+  "whole_session_battery_and_thermal": {
+    "battery_pct_at_19_35_start": 58,
+    "battery_pct_end_of_short_run": 35,
+    "max_observed_battery_temp_c": 33.3,
+    "note": "Phone on battery (unplugged) throughout ~2h session of heavy Wi-Fi streaming benchmarks and UI tests"
+  }
+}

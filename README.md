@@ -39,6 +39,77 @@ Prioritizes Apple Silicon and modern Android (scoped storage). Other modern Andr
 
 ---
 
+## Screenshots
+
+| macOS app (mounted & paired) | Finder volume window |
+|---|---|
+| ![SAT macOS app mounted](docs/images/sat_macos_app.png) | ![Finder showing Samsung Galaxy A25](docs/images/finder_mounted_volume.png) |
+
+| Android companion (release APK, serving) | Secure SAS pairing on Android |
+|---|---|
+| ![Android SAT companion app running](docs/images/android_companion_app.png) | ![6-digit SAS pairing card on Android](docs/images/pairing_sas_android.png) |
+
+![Quick Look on mounted volume](docs/images/finder_quicklook.png)
+
+---
+
+## Download Release v0.1.0
+
+- Android signed release APK: [SAT-0.1.0-android.apk](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.1.0/SAT-0.1.0-android.apk)
+- macOS Apple Silicon DMG: [SAT-0.1.0-macOS-arm64.dmg](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.1.0/SAT-0.1.0-macOS-arm64.dmg)
+- Checksums: `SHA256SUMS.txt` on the [Release page](https://github.com/Ali-TaHiR-090/SAT/releases/tag/v0.1.0)
+- Signing honesty: APK signed with SAT release keystore (`apksigner` v2 verified). DMG app signed **Apple Development** (not notarized — see Gatekeeper steps below).
+
+---
+
+## Measured Benchmarks & Physical Hardware Verification
+
+All figures below are **measured on physical hardware** (`satbench` native binary) over Wi-Fi — nothing simulated or estimated.
+
+- **Link & environment**: 5 GHz 802.11ac (`5745 MHz`), negotiated link `433 Mbps`, RSSI `−28 dBm`, phone IP `192.168.1.6`, ICMP ping RTT `min 5.20 / avg 6.14 / max 8.08 ms` (0% loss).
+- **Mount**: `-o backend=fskit,local` → mount table `macfuse, local, ... fskit` (`/dev/disk4s1` on `/Volumes/Samsung Galaxy A25`).
+- **Cache-bypass & integrity**: `F_NOCACHE` set on benchmark read and write fds (prevents page-cache illusion); every file's full streamed SHA-256 on write compared to full read-back SHA-256 (`sha256_verified_full_stream == true` for every size below).
+- **Full JSON + verbatim stdout**: [`benchmarks/results/`](benchmarks/results/) (`benchmark_summary.json`, `bench_1gb_and_1k.json`, `bench_full_run_stdout.txt`, `benchmark_conditions.json`).
+
+| Workload | Write | Read (with SHA-256) | Avg `open`+`close` (20×) | Full-stream SHA-256 |
+|---|---|---|---|---|
+| 1 KB | 0.11 s (latency-bound) | 0.03 s | 20.65 ms | PASS |
+| 1 MB | 4.39 MB/s | 10.43 MB/s | 21.65 ms | PASS |
+| 100 MB | **17.02 MB/s** | **22.15 MB/s** | 19.89 ms | PASS |
+| 1 GB | **17.34 MB/s** | **18.88 MB/s** | 24.55 ms | PASS |
+| 5 GB (>4 GiB) | **14.13 MB/s** (362.34 s) | **18.62 MB/s** (275.00 s) | 35.67 ms | PASS |
+
+*Provenance on 5 GB*: measured on an earlier full-ladder run immediately prior (`benchmarks/results/bench_full_run_stdout.txt` verbatim); the subsequent 15s metadata-cache change affects small metadata lookups, not sequential 4 MiB streaming. Together with 1 GB from the final run, this proves 64-bit offsets beyond 4 GiB with byte-exact SHA-256.
+
+**Small-file workload (1,000 files × 1 KB, final run)**:
+- Create+write: **6.3 files/s**, **0 errors** (bound by per-file Android flash commit durability, not Wi-Fi bandwidth).
+- Cold directory listing: **694.5 ms**; warm repeat listing: **296.3 ms**; average small-file open+read: **44.47 ms**; bulk delete of 1,000 files: **48.98 s**.
+- Metadata optimization found by benchmarking: `FUSE_FILL_DIR_PLUS` + serving FSKit `access()` from cached `EntryInfo` + coherent 15s metadata TTLs reduced cold 1,000-entry listing from **14,844 ms → 694.5 ms (~21×)** and warm listing from **13,302 ms → 296.3 ms (~45×)**.
+
+**Comparison to direct network baseline (no FUSE)**:
+- Direct SAT protocol RPC (`direct-bench`, 100 MB, single socket, 2 MiB chunks): write **19.49 MB/s**, read **20.88 MB/s**. Mounted FSKit read (22.15 MB/s on 100 MB with 6-socket pool) is on par with raw single-socket RPC, while write (17.02–17.34 MB/s) is ~11% below single-socket direct due to FUSE/FSKit write-commit round trips.
+
+**Battery & thermals**: phone unplugged on battery; level went from **36% → 35%** during the final 6m07s 1 GB + 1,000-file run, and from **58% → 35%** across ~2 hours of continuous multi-GB Wi-Fi benchmark/UI testing. Peak observed phone battery temperature **33.3 °C**. Test client process RSS on Mac stayed ~3.9 → 5.4 MB (4 MiB streaming buffers).
+
+### Workload scope requested during testing
+- **10 GB**: skipped at user's explicit request to save time — 5 GB had already completed with SHA-256 PASS. `satbench` still supports `--max-gib 10`.
+- **Small-file count**: shortened from 10,000 to **1,000 default** at user's request after observing creation rate. `--small-files 10000` runs the full 10,000 workload.
+
+### Verified on physical Galaxy A25 + M1 Mac
+- 16/16 Android JVM unit tests, 5/5 Android instrumented tests on device, 7/7 macOS XCTest unit tests.
+- `satbench fs-test` **11/11 pass** — including after Wi-Fi recovery and on the final **Release DMG `SAT.app` + signed Release APK** stack.
+- Transfer Manager suite **7/7 pass against signed Release APK**: concurrent uploads, progress/speed/ETA, phone-side SHA-256 equality, `Skip` non-overwrite, `Keep Both` rename, mid-transfer cancel with zero partial destination file, verified downloads ([result JSON](benchmarks/results/transfer_manager_release_e2e.json)).
+- Real Finder operations verified over Wi-Fi: volume in **Locations** sidebar, drag-and-drop both directions, Quick Look, New Folder (menu & keyboard), Rename, Move to Trash (`.Trashes/501`), overwrite conflict dialogs (`Keep Both` and `Replace` verified on phone), **Finder File → Eject** clean unmount.
+- **Reliability & security tests**:
+  - Phone **screen off / Dozing**: 8 MB read from mount completed in **0.84 s** with SHA-256 match; foreground service stayed alive.
+  - Phone **Wi-Fi toggled off for 20 s** (`21:46:55`–`21:47:15` phone-local log): cached `ls` returned instantly during outage; after Wi-Fi returned at `t=25.7 s`, first uncached `ls` failed fast with `EIO` and mount **recovered automatically on the same mount by `t=29.0 s` (3.3 s after link return, no remount needed)**; `fs-test` 11/11 pass afterwards.
+  - Android app **force-stop + relaunch**: Mac mounted again **without re-pairing** (`fs-test` 11/11 pass).
+  - Mac app **full quit & plain relaunch** (no test flags): remembered pairing used; `Connect & Mount` mounted in <3 s without re-pairing.
+  - **Revocation on phone**: toast confirmed removal; live I/O on already-mounted volume **immediately failed** (`SatServer` re-checks `paired.findByInstallId` on every RPC); clean unmount worked; remount attempt rejected with explicit banner `"Mount failed: This Mac is not paired with this phone (or was revoked)"`. Clean re-pair with real SAS `302027` verified on both screens then succeeded.
+  - Clean `SIGTERM` / Quit / Finder Eject leave `/Volumes` containing only `Macintosh HD` (no orphaned mounts).
+
+**Not run / not claimed** (honest scope): Android emulator tests (physical hardware used throughout); 10 GB and 10,000-file full runs (skipped/shortened per user request); Mac sleep/wake end-to-end recovery (code implements sleep/wake pool reconnect, but non-root scheduled wake requires privileges and remaining UI/interruption tests were skipped at user's request); Developer ID notarization (free-team Apple Development signing only).
+
 ## Quick Start (End Users)
 
 ### 1. Install macFUSE 5.5.0 on your Mac (one time)
@@ -146,10 +217,10 @@ xcodegen generate
 xcodebuild -project SAT.xcodeproj -scheme satbench -configuration Release build CODE_SIGNING_ALLOWED=NO
 # Find built binary in DerivedData Build/Products/Release/satbench
 satbench fs-test "/Volumes/Samsung Galaxy A25"
-satbench bench "/Volumes/Samsung Galaxy A25" --max-gib 10 --out ../benchmarks/results/bench.json
+satbench bench "/Volumes/Samsung Galaxy A25" --max-gib 5 --small-files 1000 --out ../benchmarks/results/bench.json
 ```
 
-`fs-test` and `bench` only read/write inside `<mountpoint>/SAT_Test` and `<mountpoint>/SAT_Bench` and clean up after themselves.
+`fs-test` and `bench` only read/write inside `<mountpoint>/SAT_Test` and `<mountpoint>/SAT_Bench_<timestamp>` and clean up after themselves; `satbench` exits non-zero if any integrity or small-file check fails (`all_ok` in JSON).
 
 ---
 

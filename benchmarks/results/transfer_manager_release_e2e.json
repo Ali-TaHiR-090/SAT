@@ -1,0 +1,26 @@
+{
+  "failures" : [
+
+  ],
+  "checks" : [
+    "All 3 concurrent uploads complete",
+    "Progress % and transfer speed reported during uploads",
+    "SHA-256 integrity verified on Android matches Mac source",
+    "Conflict SKIP never overwrites existing phone data",
+    "Conflict KEEP_BOTH preserves original and creates renamed file",
+    "Cancel stops transfer and leaves NO partial destination file",
+    "Downloaded files SHA-256 verified identical to sources"
+  ],
+  "details" : {
+    "uploadSpeedsObserved" : true,
+    "etaObserved" : true,
+    "remoteFolderNamesAfterKeepBoth" : [
+      "conflict_test (1).bin",
+      "conflict_test.bin",
+      "src_0_50MB.bin",
+      "src_1_20MB.bin",
+      "src_2_1MB.bin"
+    ]
+  },
+  "ok" : true
+}
