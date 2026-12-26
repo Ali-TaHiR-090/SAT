@@ -32,6 +32,8 @@ BUILD_ARGS=(
   -scheme SAT
   -configuration "$CONFIG"
   build
+  ARCHS=arm64
+  ONLY_ACTIVE_ARCH=YES
   CODE_SIGN_STYLE=Automatic
 )
 

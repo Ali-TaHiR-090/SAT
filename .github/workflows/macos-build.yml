@@ -66,7 +66,7 @@ jobs:
           set -o pipefail
           HOST_ARCH="$(uname -m)"
           xcodebuild -project SAT.xcodeproj -scheme SATTests -configuration Debug \
-            -destination "platform=macOS" ARCHS="${HOST_ARCH}" ONLY_ACTIVE_ARCH=YES test \
+            -destination "platform=macOS,arch=${HOST_ARCH}" ONLY_ACTIVE_ARCH=YES test \
             CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS="" 2>&1 | tee /tmp/sat-xctest.log
           grep -E "Test Suite .* passed|Executed .* tests" /tmp/sat-xctest.log | head -n 5
 
@@ -75,7 +75,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project SAT.xcodeproj -scheme SAT -configuration Release build \
-            SYMROOT="$GITHUB_WORKSPACE/build/Products" \
+            SYMROOT="$GITHUB_WORKSPACE/build/Products" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS="" 2>&1 | tee /tmp/sat-xcbuild.log
 
       - name: Ad-hoc sign and package DMG for CI artifact
@@ -85,6 +85,9 @@ jobs:
           echo "Packaging app from: $APP"
           # Ensure satfs inside app is present and ad-hoc signed, then sign main bundle ad-hoc
           ls -la "$APP/Contents/Helpers/satfs"
+          lipo -info "$APP/Contents/MacOS/SAT"
+          lipo -info "$APP/Contents/Helpers/satfs"
+          lipo -info "$APP/Contents/Helpers/satfs" | grep -q "arm64"
           codesign --force --sign - "$APP/Contents/Helpers/satfs"
           codesign --force --sign - "$APP"
           codesign --verify --strict "$APP"

@@ -47,7 +47,6 @@ __pycache__/
 *.pyo
 .venv/
 venv/
-benchmarks/results/
 benchmarks/data/
 logs/
 *.log
