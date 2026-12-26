@@ -263,9 +263,19 @@ func runFsTest(mountPoint: String, keep: Bool) -> Int32 {
 
 func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String, smallFilesCount: Int = 1000) -> Int32 {
     let fm = FileManager.default
-    let testDir = (mountPoint as NSString).appendingPathComponent("SAT_Bench")
-    cleanTestDir(testDir)
-    try? fm.createDirectory(atPath: testDir, withIntermediateDirectories: true)
+    let testDir = (mountPoint as NSString).appendingPathComponent("SAT_Bench_\(Int(Date().timeIntervalSince1970))")
+    var allOk = true
+    do {
+        try fm.createDirectory(atPath: testDir, withIntermediateDirectories: false)
+    } catch {
+        print("FATAL: Could not create benchmark directory \(testDir): \(error.localizedDescription)")
+        return 2
+    }
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: testDir, isDirectory: &isDir), isDir.boolValue else {
+        print("FATAL: Benchmark directory not present after create: \(testDir)")
+        return 2
+    }
 
     print("SAT Benchmark — mount: \(mountPoint), max file size: \(maxSizeGiB) GiB")
     var results: [[String: Any]] = []
@@ -290,6 +300,7 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String, smallFilesCo
             expectedSha = try writeStreamed(path: path, totalBytes: sz, seed: UInt64(90001 + idx))
         } catch {
             print("Write failed for \(label): \(error.localizedDescription)")
+            allOk = false
             results.append(["test": label, "direction": "write", "bytes": sz, "error": error.localizedDescription, "integrity_ok": false])
             continue
         }
@@ -310,7 +321,9 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String, smallFilesCo
         } catch {
             rDt = Date().timeIntervalSince(rT0)
             print("Read failed for \(label): \(error.localizedDescription)")
+            allOk = false
         }
+        if !integrityOk { allOk = false }
 
         // Average open+close latency (20 iterations)
         var openTotalMs = 0.0
@@ -401,6 +414,7 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String, smallFilesCo
         "bulk_delete_seconds": (delDt * 100).rounded() / 100
     ])
 
+    if smallWriteErrors != 0 || listed != N { allOk = false }
     cleanTestDir(testDir)
     let cpuEnd = cpuTimes()
     let memEnd = residentMemoryMB()
@@ -415,6 +429,7 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String, smallFilesCo
         "resident_memory_mb_end": (memEnd * 10).rounded() / 10,
         "user_cpu_seconds": ((cpuEnd.user - cpuStart.user) * 100).rounded() / 100,
         "sys_cpu_seconds": ((cpuEnd.sys - cpuStart.sys) * 100).rounded() / 100,
+        "all_ok": allOk,
         "results": results
     ]
 
@@ -422,7 +437,7 @@ func runBench(mountPoint: String, maxSizeGiB: Int, outPath: String, smallFilesCo
         try? data.write(to: URL(fileURLWithPath: outPath))
         print("Benchmark JSON written to \(outPath)")
     }
-    return 0
+    return allOk ? 0 : 1
 }
 
 // Direct protocol benchmark (bypasses FUSE, talks directly to Android over TLS 1.3 via SatClientPool)

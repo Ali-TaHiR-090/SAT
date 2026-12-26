@@ -65,7 +65,8 @@ static int readdir_fill_trampoline(void *fillCtx, const char *name, const SatAtt
     } else {
         memset(&fa, 0, sizeof(fa));
     }
-    int rc = b->filler(b->buf, name, attr != NULL ? &fa : NULL, (off_t)nextCookie, 0);
+    int rc = b->filler(b->buf, name, attr != NULL ? &fa : NULL, (off_t)nextCookie,
+                       attr != NULL ? FUSE_FILL_DIR_PLUS : FUSE_FILL_DIR_DEFAULTS);
     return rc ? 1 : 0;
 }
 
@@ -220,9 +221,9 @@ static int sat_access_c(const char *path, int mode) {
 static void *sat_init_c(struct fuse_conn_info *conn, struct fuse_config *cfg) {
     (void)conn;
     if (cfg) {
-        cfg->entry_timeout = 1.0;     // Short entry cache TTL: new/renamed items appear quickly in Finder
+        cfg->entry_timeout = 15.0;    // Cache dentries 15s (explicitly invalidated on our own create/unlink/rename)
         cfg->negative_timeout = 0.0;  // Never cache negative ENOENT lookups (avoids stale misses right after create/mkdir)
-        cfg->attr_timeout = 1.5;      // Keep attribute TTL consistent with server-side cache TTL
+        cfg->attr_timeout = 15.0;     // Keep attribute TTL consistent with engine cache TTL (NFS-like)
         cfg->intr = 1;                // Allow interrupting slow network I/O requests
     }
     return NULL;

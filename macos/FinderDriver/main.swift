@@ -211,6 +211,68 @@ func takeScreenshot(to path: String) -> Bool {
     return flag.value
 }
 
+func listSCWindows() -> [[String: Any]] {
+    let sem = DispatchSemaphore(value: 0)
+    final class Box: @unchecked Sendable { var list: [[String: Any]] = [] }
+    let box = Box()
+    Task.detached(priority: .userInitiated) {
+        defer { sem.signal() }
+        if let content = try? await SCShareableContent.current {
+            for w in content.windows {
+                box.list.append([
+                    "windowID": Int(w.windowID),
+                    "owner": w.owningApplication?.applicationName ?? "",
+                    "bundleID": w.owningApplication?.bundleIdentifier ?? "",
+                    "title": w.title ?? "",
+                    "x": w.frame.origin.x, "y": w.frame.origin.y,
+                    "w": w.frame.size.width, "h": w.frame.size.height,
+                    "layer": w.windowLayer
+                ])
+            }
+        }
+    }
+    _ = sem.wait(timeout: .now() + 10)
+    return box.list
+}
+
+func takeWindowScreenshot(to path: String, windowID: Int?, appName: String?, titleContains: String?) -> [String: Any] {
+    let sem = DispatchSemaphore(value: 0)
+    final class Box: @unchecked Sendable { var ok = false; var info = "" }
+    let box = Box()
+    Task.detached(priority: .userInitiated) {
+        defer { sem.signal() }
+        do {
+            let content = try await SCShareableContent.current
+            let target = content.windows.first { w in
+                if let wid = windowID { return Int(w.windowID) == wid }
+                let owner = w.owningApplication?.applicationName ?? ""
+                if let an = appName, owner.localizedCaseInsensitiveCompare(an) != .orderedSame { return false }
+                if let tc = titleContains, !(w.title ?? "").localizedCaseInsensitiveContains(tc) { return false }
+                return appName != nil
+            }
+            guard let win = target else { box.info = "window not found"; return }
+            let filter = SCContentFilter(desktopIndependentWindow: win)
+            let cfg = SCStreamConfiguration()
+            cfg.captureResolution = .best
+            let scale = CGFloat(filter.pointPixelScale)
+            cfg.width = Int((filter.contentRect.size.width * scale).rounded())
+            cfg.height = Int((filter.contentRect.size.height * scale).rounded())
+            cfg.showsCursor = false
+            let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+            let rep = NSBitmapImageRep(cgImage: img)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+                box.ok = true
+                box.info = "\(win.owningApplication?.applicationName ?? "") / \(win.title ?? "") [\(img.width)x\(img.height)]"
+            }
+        } catch {
+            box.info = "\(error.localizedDescription)"
+        }
+    }
+    _ = sem.wait(timeout: .now() + 15)
+    return ["ok": box.ok, "info": box.info, "path": path]
+}
+
 func findFinderWindows() -> [AXUIElement] {
     var found: [AXUIElement] = []
     for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == "com.apple.finder" {
@@ -395,6 +457,14 @@ func handleCommand(_ cmd: [String: Any]) -> [String: Any] {
         let path = cmd["path"] as? String ?? (workDir + "/screen.png")
         let ok = takeScreenshot(to: path)
         resp["ok"] = ok
+        resp["path"] = path
+    case "list_sc_windows":
+        resp["windows"] = listSCWindows()
+    case "window_screenshot":
+        let path = cmd["path"] as? String ?? (workDir + "/window.png")
+        let r = takeWindowScreenshot(to: path, windowID: cmd["windowID"] as? Int, appName: cmd["appName"] as? String, titleContains: cmd["titleContains"] as? String)
+        resp["ok"] = r["ok"] as? Bool ?? false
+        resp["info"] = r["info"] as? String ?? ""
         resp["path"] = path
     case "open_finder":
         if let path = cmd["path"] as? String {

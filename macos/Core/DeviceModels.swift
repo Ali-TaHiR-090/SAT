@@ -60,7 +60,7 @@ public enum AppPreferences {
     }
 
     public static var cacheTtlSeconds: Double {
-        get { defaults.object(forKey: "sat.cacheTtl") as? Double ?? 2.0 }
+        get { defaults.object(forKey: "sat.cacheTtl") as? Double ?? 15.0 }
         set { defaults.set(max(0, min(30, newValue)), forKey: "sat.cacheTtl") }
     }
 

@@ -36,10 +36,18 @@ public final class FileSystemEngine: @unchecked Sendable {
     private var attrCache: [String: CachedAttr] = [:]
     private var dirCache: [String: CachedDir] = [:]
     private var handles: [UInt64: HandleState] = [:]
+    private var writeBuffers: [UInt64: (baseOffset: UInt64, data: Data)] = [:]
+    private let writeCoalesceBytes = 2 * 1024 * 1024 // coalesce sequential small writes into 2 MiB RPCs
 
     private var pathToIno: [String: UInt64] = ["/": 1]
     private var inoToPath: [UInt64: String] = [1: "/"]
     private var nextIno: UInt64 = 2
+    private var diagCounts: [String: Int] = [:]
+    private var lastDiagCounts: [String: Int] = [:]
+    private var lastDiagMs: Int64 = 0
+    private func bumpDiag(_ k: String) {
+        lockSync { diagCounts[k, default: 0] += 1 }
+    }
 
     // Activity tracking for Transfer UI
     private var windowEvents: [(ms: Int64, bytes: Int64)] = []
@@ -136,6 +144,7 @@ public final class FileSystemEngine: @unchecked Sendable {
         ops.getattr = { rawCtx, pathC, outAttr in
             guard let rawCtx = rawCtx, let pathC = pathC, let outAttr = outAttr else { return -EINVAL }
             let engine = Unmanaged<FileSystemEngine>.fromOpaque(rawCtx).takeUnretainedValue()
+            engine.bumpDiag("cb_getattr")
             let path = PathUtil.canonical(String(cString: pathC))
             return engine.handleGetattr(path: path, out: outAttr)
         }
@@ -143,6 +152,7 @@ public final class FileSystemEngine: @unchecked Sendable {
         ops.readdir = { rawCtx, pathC, offsetCookie, fillCtx, fillFn in
             guard let rawCtx = rawCtx, let pathC = pathC, let fillFn = fillFn else { return -EINVAL }
             let engine = Unmanaged<FileSystemEngine>.fromOpaque(rawCtx).takeUnretainedValue()
+            engine.bumpDiag("cb_readdir")
             let path = PathUtil.canonical(String(cString: pathC))
             let wrapper: (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<SatAttr>?, Int64) -> Int32 = { fc, namePtr, attrPtr, cookie in
                 return fillFn(fc, namePtr.map { UnsafeMutablePointer<CChar>(mutating: $0) }, attrPtr, cookie)
@@ -153,6 +163,7 @@ public final class FileSystemEngine: @unchecked Sendable {
         ops.open = { rawCtx, pathC, flags, outHandle in
             guard let rawCtx = rawCtx, let pathC = pathC, let outHandle = outHandle else { return -EINVAL }
             let engine = Unmanaged<FileSystemEngine>.fromOpaque(rawCtx).takeUnretainedValue()
+            engine.bumpDiag("cb_open")
             let path = PathUtil.canonical(String(cString: pathC))
             return engine.handleOpen(path: path, flags: Int32(flags), outHandle: outHandle)
         }
@@ -239,12 +250,14 @@ public final class FileSystemEngine: @unchecked Sendable {
         ops.statfs = { rawCtx, outTotal, outAvail, outBsize, outNmax in
             guard let rawCtx = rawCtx, let outTotal = outTotal, let outAvail = outAvail, let outBsize = outBsize, let outNmax = outNmax else { return -EINVAL }
             let engine = Unmanaged<FileSystemEngine>.fromOpaque(rawCtx).takeUnretainedValue()
+            engine.bumpDiag("cb_statfs")
             return engine.handleStatfs(total: outTotal, avail: outAvail, bsize: outBsize, nmax: outNmax)
         }
 
         ops.access = { rawCtx, pathC, mode in
             guard let rawCtx = rawCtx, let pathC = pathC else { return -EINVAL }
             let engine = Unmanaged<FileSystemEngine>.fromOpaque(rawCtx).takeUnretainedValue()
+            engine.bumpDiag("cb_access")
             let path = PathUtil.canonical(String(cString: pathC))
             // Root or dot directories always accessible if volume mounted
             return engine.handleAccess(path: path, mode: Int32(mode))
@@ -272,6 +285,7 @@ public final class FileSystemEngine: @unchecked Sendable {
         if cacheTtlMs > 0 {
             let cached = lockSync { attrCache[path] }
             if let c = cached, now - c.fetchedAtMs < cacheTtlMs {
+                bumpDiag("getattr_hit")
                 // Check open write handle size override (file currently open for write & staged)
                 let knownSizeOverride = openWriteSizeOverride(for: path)
                 var info = c.info
@@ -281,7 +295,17 @@ public final class FileSystemEngine: @unchecked Sendable {
             }
         }
 
-        switch runSync(timeout: 20, { try await self.pool.stat(path) }) {
+        var statRes = runSync(timeout: 20, { try await self.pool.stat(path) })
+        if case .failure(let e) = statRes, e.code == StatusCode.noent, openWriteSizeOverride(for: path) == nil {
+            // If phone-side change made our positive cached entry stale, evict and retry once with fresh state
+            let hadCached = lockSync { attrCache[path] != nil || dirCache[PathUtil.parentAndName(path).parent] != nil }
+            if hadCached {
+                lockSync { attrCache.removeValue(forKey: path) }
+                invalidateParentOf(path)
+                statRes = runSync(timeout: 20, { try await self.pool.stat(path) })
+            }
+        }
+        switch statRes {
         case .success(let info):
             cachePutAttr(info, forPath: path)
             var finalInfo = info
@@ -454,42 +478,93 @@ public final class FileSystemEngine: @unchecked Sendable {
 
     private func handleWrite(handle: UInt64, buf: UnsafeRawPointer, size: Int, offset: Int64) -> Int32 {
         guard offset >= 0, size >= 0 else { return -EINVAL }
-        guard size <= 4 * 1024 * 1024 else {
-            // Split large FUSE write payloads safely into <=4 MiB chunks
+        // Split very large FUSE writes into <= negotiated chunk slices
+        if size > pool.negotiatedChunkSize {
             var done = 0
             while done < size {
-                let n = handleWrite(handle: handle, buf: buf.advanced(by: done), size: min(size - done, pool.negotiatedChunkSize), offset: offset + Int64(done))
+                let sliceN = min(size - done, pool.negotiatedChunkSize)
+                let n = handleWrite(handle: handle, buf: buf.advanced(by: done), size: sliceN, offset: offset + Int64(done))
                 if n < 0 { return n }
                 done += Int(n)
             }
             return Int32(size)
         }
 
-        let data = Data(bytes: buf, count: size)
+        let newData = Data(bytes: buf, count: size)
+        let uOffset = UInt64(offset)
         let state = lockSync { handles[handle] }
-        switch runSync(timeout: 120, { try await self.pool.write(handleId: handle, offset: UInt64(offset), data: data) }) {
+        if state?.isWritable != true {
+            return -EBADF
+        }
+        if state?.hadError == true {
+            return -EIO
+        }
+
+        // Append to coalescing buffer for sequential small writes, or flush on non-contiguous write
+        var toSend: [(off: UInt64, data: Data)] = []
+        lockSync {
+            if size >= writeCoalesceBytes / 2 {
+                // Large writes (>=1 MiB) go straight to network without extra buffering
+                if let existing = writeBuffers.removeValue(forKey: handle), !existing.data.isEmpty {
+                    toSend.append((existing.baseOffset, existing.data))
+                }
+                toSend.append((uOffset, newData))
+            } else if var cur = writeBuffers[handle] {
+                let curEnd = cur.baseOffset + UInt64(cur.data.count)
+                if curEnd == uOffset && cur.data.count + size <= writeCoalesceBytes {
+                    cur.data.append(newData)
+                    writeBuffers[handle] = cur
+                    if cur.data.count >= writeCoalesceBytes {
+                        writeBuffers.removeValue(forKey: handle)
+                        toSend.append((cur.baseOffset, cur.data))
+                    }
+                } else {
+                    // Non-contiguous or full buffer: flush old, start new
+                    if !cur.data.isEmpty { toSend.append((cur.baseOffset, cur.data)) }
+                    writeBuffers[handle] = (uOffset, newData)
+                }
+            } else {
+                writeBuffers[handle] = (uOffset, newData)
+            }
+
+            // Bound total memory used by write buffers: keep at most ~16 active buffers (<=32 MiB total)
+            if writeBuffers.count > 16, let oldestKey = writeBuffers.keys.first(where: { $0 != handle }), let old = writeBuffers.removeValue(forKey: oldestKey) {
+                toSend.append((old.baseOffset, old.data))
+            }
+
+            // Update logical size immediately (POSIX write updates file size right away for fstat)
+            if var st = handles[handle] {
+                st.knownSize = max(st.knownSize, uOffset + UInt64(size))
+                handles[handle] = st
+            }
+        }
+
+        for item in toSend {
+            let sendRes = runSync(timeout: 120) { try await self.pool.write(handleId: handle, offset: item.off, data: item.data) }
+            switch sendRes {
+            case .success(let written):
+                recordActivity(path: state?.path ?? "file", direction: "upload", deltaBytes: Int64(written), totalSize: Int64(max(Int64(item.off + UInt64(written)), state.map { Int64($0.knownSize) } ?? Int64(written))))
+            case .failure(let e):
+                logOpErr("WRITE", path: state?.path ?? "\(handle)", code: e.code, msg: e.messageText)
+                lockSync { if handles[handle] != nil { handles[handle]!.hadError = true } }
+                return -e.posixErrno
+            }
+        }
+        return Int32(size)
+    }
+
+    /// Flushes any buffered unwritten chunks for handle to the phone. Must be called before flush/fsync/release.
+    private func drainWriteBuffer(handle: UInt64) -> Int32 {
+        let pending = lockSync { writeBuffers.removeValue(forKey: handle) }
+        guard let p = pending, !p.data.isEmpty else { return 0 }
+        let st = lockSync { handles[handle] }
+        switch runSync(timeout: 120, { try await self.pool.write(handleId: handle, offset: p.baseOffset, data: p.data) }) {
         case .success(let written):
-            let endOffset = UInt64(offset) + UInt64(written)
-            lockSync {
-                if var st = handles[handle] {
-                    st.knownSize = max(st.knownSize, endOffset)
-                    handles[handle] = st
-                }
-                let p = PathUtil.canonical(state?.path ?? "")
-                attrCache.removeValue(forKey: p)
-            }
-            let p = state?.path ?? "file"
-            recordActivity(path: p, direction: "upload", deltaBytes: Int64(written), totalSize: Int64(endOffset))
-            return Int32(written)
+            recordActivity(path: st?.path ?? "file", direction: "upload", deltaBytes: Int64(written), totalSize: Int64(st?.knownSize ?? UInt64(written)))
+            return 0
         case .failure(let e):
-            logOpErr("WRITE", path: state?.path ?? "\(handle)", code: e.code, msg: e.messageText)
-            // Mark handle as failed so RELEASE aborts staging instead of replacing user's good file!
-            lockSync {
-                if handles[handle] != nil {
-                    handles[handle]!.hadError = true
-                    handles[handle]!.isWritable = handles[handle]!.isWritable
-                }
-            }
+            logOpErr("WRITE-FLUSHBUF", path: st?.path ?? "\(handle)", code: e.code, msg: e.messageText)
+            lockSync { if handles[handle] != nil { handles[handle]!.hadError = true } }
             return -e.posixErrno
         }
     }
@@ -503,6 +578,8 @@ public final class FileSystemEngine: @unchecked Sendable {
         let st = lockSync { handles[handle] }
         if st?.isWritable != true { return 0 }
         if st?.hadError == true { return -EIO }
+        let drainRc = drainWriteBuffer(handle: handle)
+        if drainRc != 0 { return drainRc }
         switch runSync(timeout: 120, { try await self.pool.flush(handleId: handle) }) {
         case .success(let info):
             lockSync { attrCache.removeValue(forKey: PathUtil.canonical(st?.path ?? "")) }
@@ -517,6 +594,14 @@ public final class FileSystemEngine: @unchecked Sendable {
     private func handleRelease(handle: UInt64, commit: Bool) -> Int32 {
         let st = lockSync { handles.removeValue(forKey: handle) }
         guard let state = st else { return 0 }
+        if state.isWritable && !state.hadError {
+            let drainRc = drainWriteBuffer(handle: handle)
+            if drainRc != 0 {
+                // Abort commit if buffered data could not be written
+                _ = runSync(timeout: 30) { _ = try await self.pool.release(handleId: handle, commit: false); return 0 }
+                return drainRc
+            }
+        }
         // Writable handles commit only if no write/flush error occurred; otherwise staging is aborted on phone.
         let doCommit = state.isWritable ? (commit && !state.hadError) : false
 
@@ -542,6 +627,8 @@ public final class FileSystemEngine: @unchecked Sendable {
             lockSync { attrCache.removeValue(forKey: path) }
             return 0
         case .failure(let e):
+            invalidateParentOf(path)
+            lockSync { attrCache.removeValue(forKey: path) }
             return -e.posixErrno
         }
     }
@@ -641,10 +728,21 @@ public final class FileSystemEngine: @unchecked Sendable {
         }
     }
 
+    private var cachedStatfs: (total: UInt64, avail: UInt64, bsize: UInt32, atMs: Int64)?
+
     private func handleStatfs(total: UnsafeMutablePointer<UInt64>, avail: UnsafeMutablePointer<UInt64>,
                               bsize: UnsafeMutablePointer<UInt32>, nmax: UnsafeMutablePointer<UInt32>) -> Int32 {
+        let now = nowMs()
+        if let c = lockSync({ cachedStatfs }), now - c.atMs < 15_000 {
+            total.pointee = c.total
+            avail.pointee = c.avail
+            bsize.pointee = c.bsize
+            nmax.pointee = 255
+            return 0
+        }
         switch runSync(timeout: 15, { try await self.pool.statfs() }) {
         case .success(let s):
+            lockSync { cachedStatfs = (s.totalBytes, s.availBytes, s.blockSize, nowMs()) }
             total.pointee = s.totalBytes
             avail.pointee = s.availBytes
             bsize.pointee = s.blockSize
@@ -657,8 +755,18 @@ public final class FileSystemEngine: @unchecked Sendable {
 
     private func handleAccess(path: String, mode: Int32) -> Int32 {
         if path == "/" { return 0 }
-        switch runSync(timeout: 10, { try await self.pool.access(path, mode: UInt32(max(0, mode))) }) {
-        case .success:
+        // (mount-time path log removed; miss log below)
+        // Fast path: FSKit issues multiple ACCESS checks (incl. W_OK/security actions) per lstat on a noowners volume.
+        // Serve from any cached EntryInfo for known-listed paths — file data open/read/write/unlink still hit the phone
+        // authoritatively, and handleGetattr NOENT self-healing evicts deleted entries. Only unknown paths check phone.
+        let known = lockSync { attrCache[path] != nil }
+        if known { bumpDiag("access_hit"); return 0 }
+        bumpDiag("access_miss_rpc")
+        // Fetch EntryInfo (existence check) and cache it so repeated FSKit ACCESS checks on the same
+        // parent directory or file do not each pay a Wi-Fi round trip.
+        switch runSync(timeout: 15, { try await self.pool.stat(path) }) {
+        case .success(let info):
+            cachePutAttr(info, forPath: path)
             return 0
         case .failure(let e):
             if (mode & 2) != 0, e.code == StatusCode.notsup {
@@ -684,7 +792,7 @@ public final class FileSystemEngine: @unchecked Sendable {
 
     private func handleLoopEnded() {
         let handlesSnapshot = lockSync { Array(handles.keys) }
-        lockSync { handles.removeAll() }
+        lockSync { handles.removeAll(); writeBuffers.removeAll() }
         out.send(["type": "unmounting", "openHandles": handlesSnapshot.count])
         pool.closeAll()
     }
@@ -721,6 +829,15 @@ public final class FileSystemEngine: @unchecked Sendable {
                     "doneBytes": item.done,
                     "totalBytes": item.total
                 ]
+            }
+            if ProcessInfo.processInfo.environment["SATFS_DEBUG_STATS"] != nil, now - lastDiagMs >= 1000 {
+                let delta = diagCounts.filter { (k, v) in v != (lastDiagCounts[k] ?? 0) }
+                if !delta.isEmpty {
+                    let line = "[satfs-diag] " + delta.keys.sorted().map { "\($0)=\(delta[$0]!)" }.joined(separator: " ") + "\n"
+                    FileHandle.standardError.write(Data(line.utf8))
+                    lastDiagCounts = diagCounts
+                    lastDiagMs = now
+                }
             }
             return [
                 "type": "stats",
