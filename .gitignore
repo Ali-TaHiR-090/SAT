@@ -56,3 +56,4 @@ logs/
 # Workspace memory
 .workbuddy-ai/
 benchmarks/bin/
+release-artifacts/
