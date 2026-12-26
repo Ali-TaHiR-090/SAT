@@ -1,0 +1,113 @@
+name: Release Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version without leading v (e.g. 0.1.0)'
+        required: true
+        default: '0.1.0'
+      publish:
+        description: 'Publish release immediately (otherwise creates a draft for hardware verification)'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  android-release:
+    name: Build and sign Android release APK
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      apk_name: SAT-${{ steps.meta.outputs.version }}-android.apk
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode signing keystore
+        env:
+          SAT_KEYSTORE_BASE64: ${{ secrets.SAT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "${SAT_KEYSTORE_BASE64}" ]; then
+            echo "SAT_KEYSTORE_BASE64 secret is required for release builds." >&2
+            exit 1
+          fi
+          echo "${SAT_KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/sat-release.jks"
+          chmod 600 "${RUNNER_TEMP}/sat-release.jks"
+
+      - name: Run unit tests and build signed release APK
+        working-directory: android
+        env:
+          SAT_KEYSTORE_PATH: ${{ runner.temp }}/sat-release.jks
+          SAT_KEYSTORE_PASSWORD: ${{ secrets.SAT_KEYSTORE_PASSWORD }}
+          SAT_KEY_ALIAS: ${{ secrets.SAT_KEY_ALIAS }}
+          SAT_KEY_PASSWORD: ${{ secrets.SAT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VER="${{ steps.meta.outputs.version }}"
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon \
+            -PversionCodeOverride=$(( 10000 + $(echo "$VER" | cut -d. -f1)*100 + $(echo "$VER" | cut -d. -f2)*10 + $(echo "$VER" | cut -d. -f3 | cut -d- -f1) )) \
+            -PversionNameOverride="$VER"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+
+  create-draft-release:
+    name: Create draft release with CI-signed APK (hardware verification gate)
+    needs: android-release
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download signed APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-release-apk
+
+      - name: Prepare renamed asset
+        run: |
+          mv app-release.apk "SAT-${{ needs.android-release.outputs.version }}-android.apk"
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ needs.android-release.outputs.version }}"
+          DRAFT_FLAG="--draft"
+          if [ "${{ inputs.publish }}" = "true" ]; then DRAFT_FLAG=""; fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" $DRAFT_FLAG --title "SAT $TAG" --generate-notes
+          gh release upload "$TAG" "SAT-${{ needs.android-release.outputs.version }}-android.apk" --clobber

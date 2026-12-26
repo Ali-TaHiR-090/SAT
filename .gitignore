@@ -1,0 +1,59 @@
+# Build outputs
+build/
+**/build/
+DerivedData/
+*.xcarchive
+*.app/
+*.appex/
+*.dmg
+*.pkg
+*.ipa
+*.apk
+*.aab
+*.zip
+
+# Xcode
+*.xcodeproj/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+
+# Android / Gradle
+.gradle/
+local.properties
+*.iml
+.idea/
+.cxx/
+
+# Secrets, keys, certificates, provisioning — NEVER commit these
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.p8
+*.mobileprovision
+*.provisionprofile
+keystore.properties
+secrets.properties
+.env
+.env.*
+!.env.example
+
+# macOS / Python / misc
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+benchmarks/results/
+benchmarks/data/
+logs/
+*.log
+*.part
+.sat-*
+
+# Workspace memory
+.workbuddy-ai/
+benchmarks/bin/

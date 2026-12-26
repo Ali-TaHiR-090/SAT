@@ -1,0 +1,176 @@
+name: SAT
+options:
+  bundleIdPrefix: app.sat.macos
+  deploymentTarget:
+    macOS: "15.4"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.4"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+
+targets:
+  SATCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Core
+    settings:
+      base:
+        MACH_O_TYPE: staticlib
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+        SKIP_INSTALL: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.sat.macos.core
+
+  CSATFuse:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: CSATFuse/satfuse.c
+    settings:
+      base:
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/CSATFuse
+          - /usr/local/include
+        LIBRARY_SEARCH_PATHS:
+          - /usr/local/lib
+        CODE_SIGNING_ALLOWED: NO
+        SKIP_INSTALL: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.sat.macos.csfuse
+
+  satfs:
+    type: tool
+    platform: macOS
+    sources:
+      - path: FUSEHelper
+    dependencies:
+      - target: SATCore
+      - target: CSATFuse
+    settings:
+      base:
+        SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/FUSEHelper/BridgingHeader.h
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/CSATFuse
+          - /usr/local/include
+        LIBRARY_SEARCH_PATHS:
+          - /usr/local/lib
+        OTHER_LDFLAGS:
+          - -lfuse3
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - /usr/local/lib
+        PRODUCT_NAME: satfs
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGNING_ALLOWED: NO
+        GENERATE_INFOPLIST_FILE: NO
+
+  SAT:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - Assets.xcassets
+    dependencies:
+      - target: SATCore
+        embed: false
+      - target: satfs
+        embed: false
+        link: false
+    postCompileScripts:
+      - name: Embed satfs into Contents/Helpers
+        script: |
+          set -e
+          HELPERS_DIR="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+          mkdir -p "${HELPERS_DIR}"
+          cp -f "${BUILT_PRODUCTS_DIR}/satfs" "${HELPERS_DIR}/satfs"
+          chmod 755 "${HELPERS_DIR}/satfs"
+          /usr/bin/codesign --force --sign - "${HELPERS_DIR}/satfs" || true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sat.macos
+        PRODUCT_NAME: SAT
+        INFOPLIST_FILE: $(SRCROOT)/App/Info.plist
+        COMBINE_HIDPI_IMAGES: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        ENABLE_HARDENED_RUNTIME: NO
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - /usr/local/lib
+
+  satbench:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Bench
+    settings:
+      base:
+        PRODUCT_NAME: satbench
+        CODE_SIGNING_ALLOWED: NO
+        GENERATE_INFOPLIST_FILE: NO
+
+  SATTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: SATCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sat.macos.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+
+  SATFinderDriver:
+    type: application
+    platform: macOS
+    sources:
+      - path: FinderDriver
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sat.macos.finderdriver
+        PRODUCT_NAME: SATFinderDriver
+        INFOPLIST_FILE: $(SRCROOT)/FinderDriver/Info.plist
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        ENABLE_HARDENED_RUNTIME: NO
+        GENERATE_INFOPLIST_FILE: NO
+
+schemes:
+  SAT:
+    build:
+      targets:
+        SAT: all
+        satfs: all
+    test:
+      targets:
+        - SATTests
+    run:
+      config: Debug
+  satfs:
+    build:
+      targets:
+        satfs: all
+  satbench:
+    build:
+      targets:
+        satbench: all
+  SATFinderDriver:
+    build:
+      targets:
+        SATFinderDriver: all
+  SATTests:
+    build:
+      targets:
+        SATTests: all
+    test:
+      targets:
+        - SATTests

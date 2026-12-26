@@ -1,0 +1,97 @@
+name: macOS Build & Test
+
+on:
+  push:
+    branches: [main]
+    paths: ['macos/**', 'shared/**', '.github/workflows/macos-build.yml']
+  pull_request:
+    paths: ['macos/**', 'shared/**']
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, unit tests & DMG packaging
+    runs-on: macos-15
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          echo "Available Xcodes:"; ls /Applications/Xcode* || true
+          sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install xcodegen || brew list xcodegen
+          xcodegen --version
+
+      - name: Download and install macFUSE 5.5.0 (build-time libfuse3 + headers)
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          curl -fSL -o macfuse-5.5.0.dmg https://github.com/macfuse/macfuse/releases/download/macfuse-5.5.0/macfuse-5.5.0.dmg
+          ACTUAL="$(shasum -a 256 macfuse-5.5.0.dmg | awk '{print $1}')"
+          EXPECTED="92c21ef2db4199bcf5bddc8e6efb57b23ecb9715f74ab38cba2c77ab226d3830"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "macFUSE SHA-256 mismatch: $ACTUAL != $EXPECTED" >&2
+            exit 1
+          fi
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/macfuse_dmg macfuse-5.5.0.dmg
+          sudo installer -pkg "/tmp/macfuse_dmg/Install macFUSE.pkg" -target /
+          hdiutil detach /tmp/macfuse_dmg -force
+          ls -la /usr/local/include/fuse3/fuse.h /usr/local/lib/libfuse3.dylib
+
+      - name: Generate Xcode project
+        working-directory: macos
+        run: xcodegen generate
+
+      - name: Run macOS unit tests (XCTest)
+        working-directory: macos
+        run: |
+          set -o pipefail
+          xcodebuild -project SAT.xcodeproj -scheme SATTests -configuration Debug test \
+            CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS="" 2>&1 | tee /tmp/sat-xctest.log
+          grep -q "Test Suite 'All tests' passed" /tmp/sat-xctest.log
+
+      - name: Build macOS app and satfs (unsigned CI build)
+        working-directory: macos
+        run: |
+          set -o pipefail
+          xcodebuild -project SAT.xcodeproj -scheme SAT -configuration Release build \
+            SYMROOT="$GITHUB_WORKSPACE/build/Products" \
+            CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS="" 2>&1 | tee /tmp/sat-xcbuild.log
+
+      - name: Ad-hoc sign and package DMG for CI artifact
+        run: |
+          set -euo pipefail
+          APP="$GITHUB_WORKSPACE/build/Products/Release/SAT.app"
+          echo "Packaging app from: $APP"
+          # Ensure satfs inside app is present and ad-hoc signed, then sign main bundle ad-hoc
+          ls -la "$APP/Contents/Helpers/satfs"
+          codesign --force --sign - "$APP/Contents/Helpers/satfs"
+          codesign --force --sign - "$APP"
+          codesign --verify --strict "$APP"
+
+          mkdir -p build/dmg-stage
+          cp -R "$APP" build/dmg-stage/SAT.app
+          ln -sfn /Applications build/dmg-stage/Applications
+          mkdir -p build/dmg
+          hdiutil create -volname "SAT" -srcfolder build/dmg-stage -ov -format UDZO build/dmg/SAT-ci-adhoc-arm64.dmg
+          hdiutil verify build/dmg/SAT-ci-adhoc-arm64.dmg
+          echo "DMG_PATH=$GITHUB_WORKSPACE/build/dmg/SAT-ci-adhoc-arm64.dmg" >> "$GITHUB_ENV"
+
+      - name: Upload CI DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sat-macos-arm64-dmg
+          path: ${{ env.DMG_PATH }}
+          retention-days: 30
