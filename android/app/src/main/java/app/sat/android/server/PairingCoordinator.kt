@@ -112,7 +112,7 @@ class PairingCoordinator(private val appContext: Context) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val builder = NotificationCompat.Builder(appContext, CHANNEL_PAIRING)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(app.sat.android.R.drawable.ic_stat_sat)
                 .setContentTitle("Pair \"${req.macName}\" with SAT?")
                 .setContentText("Verification code: ${req.sas} — Tap to review and allow or deny")
                 .setStyle(NotificationCompat.BigTextStyle().bigText("Verification code: ${req.sas}\nConfirm this code matches the code shown on ${req.macName}, then open SAT to tap Allow or Deny."))

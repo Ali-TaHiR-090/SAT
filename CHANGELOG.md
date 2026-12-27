@@ -4,6 +4,24 @@ All notable changes to SAT ("Simple As That") are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). macOS and Android components are versioned together for coordinated releases.
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- **Optional menu bar icon on macOS**: new Settings → **Menu Bar** toggle ("Show SAT icon in menu bar"), also available in the menu bar dropdown itself. Turn off for a completely clean menu bar — SAT keeps running and auto-mounting in the background. Reopen the main window anytime from the **Dock icon**, Launchpad, or Spotlight (implemented `applicationShouldHandleReopen`).
+- **Three background notification modes on Android** (in Reliability & Permissions card alongside system notification permission status):
+  - `Enabled — Always show status notification`: classic persistent status notification.
+  - `Only during transfers (auto progress bar & speed)` (**default**): **no notification when idle** while server keeps serving in background; during a real transfer a notification appears with a **progress bar and live speed** (e.g. `27% · 21.3 MB/s`, plus MB transferred / filename when expanded) and **disappears automatically** after transfer finishes (~3s smooth holdover).
+  - `Disabled — Never show notification while serving`: runs with no status/transfer notification in the shade. Pairing approval requests still always notify on Android.
+- **Custom SAT drive notification icon**: new monochrome vector small icon (`ic_stat_sat`) modeled on SAT's launcher drive logo with cut-out detail slots, plus SAT's blue app icon as large icon on notifications — replaces Android's generic upload-arrow (`stat_sys_upload`) and info (`ic_dialog_info`) icons for status, transfer, and pairing notifications.
+
+### Changed & Fixed
+- Replaced SwiftUI `MenuBarExtra` with a native AppKit **`NSStatusItem` controller** (`MenuBarController`). `MenuBarExtra(isInserted:)` triggered an unbounded `AppGraph.sceneList` recursion / stack overflow on macOS 27 when `App.body` re-evaluated during pairing; `NSStatusBar` insertion/removal does not touch SwiftUI's scene graph and was verified both ON and OFF on the Release build.
+- Android transfer notification title formatted compactly (`34% · 16.0 MB/s`) with `subText` removed so Samsung One UI's collapsed row never truncates speed. Determinate progress bars used for downloads/known-size transfers and indeterminate bar for streaming uploads where final byte count isn't known in advance; speed and % are also visible in collapsed text.
+- Added `ACTION_NOTIFICATION_MODE_CHANGED` immediate service refresh when user switches modes in Android UI; settings persist across restarts and app upgrades.
+- Cleaned up orphaned pairing notifications left over from killed previous processes on server start (when no pairing request is actually pending).
+- Android Settings button now opens **System Notification Settings** when permission is already granted ("Manage System Notification Permission"), and re-prompts when not granted.
+- macOS Settings window now scrolls cleanly with all groups visible; metadata cache TTL slider range aligned to 0–30 s (default 15 s); macOS and Android default versions set to `0.2.0` (`versionCode 2`).
+
 ## [0.1.0] - 2026-12-26
 
 First public release of **SAT — Simple As That**, mounting Android shared storage as a native wireless volume in macOS Finder.

@@ -31,8 +31,8 @@ android {
         applicationId = "app.sat.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = (project.findProperty("versionCodeOverride") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("versionNameOverride") as String?) ?: "0.1.0"
+        versionCode = (project.findProperty("versionCodeOverride") as String?)?.toIntOrNull() ?: 2
+        versionName = (project.findProperty("versionNameOverride") as String?) ?: "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

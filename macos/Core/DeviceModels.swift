@@ -64,6 +64,11 @@ public enum AppPreferences {
         set { defaults.set(max(0, min(30, newValue)), forKey: "sat.cacheTtl") }
     }
 
+    public static var showMenuBarIcon: Bool {
+        get { defaults.object(forKey: "sat.showMenuBarIcon") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "sat.showMenuBarIcon") }
+    }
+
     public static var verifySha256InManager: Bool {
         get { defaults.object(forKey: "sat.verifySha256") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "sat.verifySha256") }

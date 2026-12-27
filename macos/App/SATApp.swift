@@ -1,5 +1,11 @@
 import SwiftUI
+import AppKit
 import SATCore
+
+extension Notification.Name {
+    static let satOpenMainWindow = Notification.Name("app.sat.openMainWindow")
+    static let satOpenTransfersWindow = Notification.Name("app.sat.openTransfersWindow")
+}
 
 @main
 struct SATApp: App {
@@ -22,12 +28,6 @@ struct SATApp: App {
             }
         }
 
-        MenuBarExtra("SAT", systemImage: "externaldrive.connected.to.line.below") {
-            MenuBarMenuContent()
-                .environmentObject(model)
-        }
-        .menuBarExtraStyle(.menu)
-
         Window("SAT Transfers", id: "transfers") {
             TransferManagerView()
                 .environmentObject(model)
@@ -35,9 +35,12 @@ struct SATApp: App {
         }
 
         Settings {
-            SettingsFormView()
-                .environmentObject(model)
-                .frame(width: 520, height: 440)
+            ScrollView {
+                SettingsFormView()
+                    .padding(20)
+            }
+            .environmentObject(model)
+            .frame(width: 540, height: 540)
         }
     }
 }
@@ -53,65 +56,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        return false // Keep menu bar / background auto-mount alive when window closed
+        return false // Keep background auto-mount alive when window closed (even with menu bar icon hidden)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            NotificationCenter.default.post(name: .satOpenMainWindow, object: nil)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            for w in NSApp.windows where w.canBecomeMain {
+                w.makeKeyAndOrderFront(nil)
+                break
+            }
+        }
+        return true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> Bool {
         return true
-    }
-}
-
-struct MenuBarMenuContent: View {
-    @EnvironmentObject var model: AppViewModel
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
-
-    var body: some View {
-        let mountedCount = model.discoveredDevices.filter { model.isMounted($0.installId) }.count
-        Text(mountedCount > 0 ? "SAT: \(mountedCount) drive(s) mounted" : "SAT: Idle")
-        Divider()
-
-        ForEach(model.discoveredDevices) { device in
-            if model.isMounted(device.installId) {
-                Button("Open \(device.displayName) in Finder") {
-                    model.openVolumeInFinder(device.installId)
-                }
-                Button("Unmount \(device.displayName)") {
-                    model.unmountDevice(device.installId)
-                }
-            } else if model.pairedDevice(forInstallId: device.installId) != nil {
-                Button("Mount \(device.displayName)") {
-                    model.mountFromUI(installId: device.installId)
-                }
-            } else {
-                Button("Pair \(device.displayName)…") {
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
-                    model.startPairing(device: device)
-                }
-            }
-        }
-
-        if model.discoveredDevices.isEmpty {
-            Text("No Android devices found on Wi-Fi")
-        }
-
-        Divider()
-        Button("Open SAT") {
-            openWindow(id: "main")
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        Button("Transfers…") {
-            openWindow(id: "transfers")
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        Button("Settings…") {
-            openSettings()
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        Divider()
-        Button("Quit SAT") {
-            model.quitApplication()
-        }
     }
 }

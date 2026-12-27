@@ -60,11 +60,18 @@ final class AppViewModel: ObservableObject {
             LoginItemManager.setEnabled(mountAtLogin)
         }
     }
+    @Published var showMenuBarIcon: Bool = AppPreferences.showMenuBarIcon {
+        didSet {
+            AppPreferences.showMenuBarIcon = showMenuBarIcon
+            applyMenuBarVisibility()
+        }
+    }
 
     let transferManager: TransferQueueManager
 
     private let discovery = BonjourDiscovery()
     private let store = PairedDeviceStore.shared
+    private lazy var menuBarController = MenuBarController(model: self)
     private var mountSessions: [String: MountSession] = [:]
     private var poolByInstallId: [String: SatClientPool] = [:]
     private var poolConnecting: Set<String> = []
@@ -103,6 +110,8 @@ final class AppViewModel: ObservableObject {
         setupNotificationsAndLifecycle()
         startMaintenanceTimer()
         discovery.start()
+        menuBarController.setVisible(showMenuBarIcon)
+        NSLog("SAT: menu bar icon setting=\(showMenuBarIcon), status item inserted=\(menuBarController.isVisibleInMenuBar)")
         #if DEBUG
         scheduleDebugE2EHooksIfRequested()
         #endif
@@ -110,6 +119,17 @@ final class AppViewModel: ObservableObject {
 
     deinit {
         maintenanceTimer?.invalidate()
+    }
+
+    private func applyMenuBarVisibility() {
+        if Thread.isMainThread {
+            menuBarController.setVisible(showMenuBarIcon)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.menuBarController.setVisible(self.showMenuBarIcon)
+            }
+        }
     }
 
     // MARK: - Setup

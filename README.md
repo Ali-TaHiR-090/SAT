@@ -53,11 +53,16 @@ Prioritizes Apple Silicon and modern Android (scoped storage). Other modern Andr
 
 ---
 
-## Download Release v0.1.0
+## Download Latest Release (v0.2.0)
 
-- Android signed release APK: [SAT-0.1.0-android.apk](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.1.0/SAT-0.1.0-android.apk)
-- macOS Apple Silicon DMG: [SAT-0.1.0-macOS-arm64.dmg](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.1.0/SAT-0.1.0-macOS-arm64.dmg)
-- Checksums: `SHA256SUMS.txt` on the [Release page](https://github.com/Ali-TaHiR-090/SAT/releases/tag/v0.1.0)
+- Android signed release APK: [SAT-0.2.0-android.apk](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.0/SAT-0.2.0-android.apk)
+- macOS Apple Silicon DMG: [SAT-0.2.0-macOS-arm64.dmg](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.0/SAT-0.2.0-macOS-arm64.dmg)
+- Checksums: `SHA256SUMS.txt` on the [Release page](https://github.com/Ali-TaHiR-090/SAT/releases/tag/v0.2.0)
+
+### New in v0.2.0
+- **Clean menu bar option (Mac)**: **Settings → Menu Bar → Show SAT icon in menu bar** (or right in the menu bar dropdown) removes the small SAT icon from your menu bar. Reopen SAT anytime via its **Dock icon**. SAT keeps running and mounting in the background.
+- **Background without notification clutter (Android)**: notification mode selector with **Enabled (Always)**, **Only during transfers (default)**, and **Disabled (Never)**. In **Only during transfers**, no notification sits in your shade while idle — when a file transfer runs, a notification appears with a **progress bar and live speed** (`27% · 21.3 MB/s`) and hides again when finished.
+- **SAT-branded notification icon**: notifications and the tiny status bar icon now show SAT's **drive logo** (not Android's generic upload arrow).
 - Signing honesty: APK signed with SAT release keystore (`apksigner` v2 verified). DMG app signed **Apple Development** (not notarized — see Gatekeeper steps below).
 
 ---

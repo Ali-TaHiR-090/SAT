@@ -22,6 +22,7 @@ import android.widget.EditText
 
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -33,8 +34,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.sat.android.security.CryptoBox
+import app.sat.android.service.SatForegroundService
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.radiobutton.MaterialRadioButton
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -66,6 +69,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pairedContainer: LinearLayout
     private lateinit var transfersContainer: LinearLayout
     private lateinit var batteryStatusText: TextView
+    private lateinit var notificationModeGroup: RadioGroup
+    private var updatingNotificationRadio = false
     private lateinit var autoStartSwitch: MaterialSwitch
 
     private var refreshJob: Job? = null
@@ -320,6 +325,44 @@ class MainActivity : AppCompatActivity() {
         val (bc, bcBody) = buildCard("Reliability & Permissions (Samsung One UI)", null)
         batteryStatusText = TextView(this).apply { textSize = 14f; setPadding(0, 0, 0, dp(4)) }
         bcBody.addView(batteryStatusText)
+
+        bcBody.addView(TextView(this).apply {
+            text = "Background notification mode"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(10), 0, dp(2))
+        })
+        notificationModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val modeOptions = listOf(
+            Triple(101, SatForegroundService.NOTIF_MODE_ALWAYS, "Enabled — Always show status notification"),
+            Triple(102, SatForegroundService.NOTIF_MODE_AUTO, "Only during transfers (auto progress bar & speed)"),
+            Triple(103, SatForegroundService.NOTIF_MODE_NEVER, "Disabled — Never show notification while serving")
+        )
+        for ((id, key, label) in modeOptions) {
+            val rb = MaterialRadioButton(this).apply {
+                this.id = id
+                text = label
+                textSize = 13.5f
+                tag = key
+                setPadding(0, dp(2), 0, dp(2))
+            }
+            notificationModeGroup.addView(rb)
+        }
+        notificationModeGroup.setOnCheckedChangeListener { group, checkedId ->
+            if (updatingNotificationRadio) return@setOnCheckedChangeListener
+            val rb = group.findViewById<MaterialRadioButton>(checkedId) ?: return@setOnCheckedChangeListener
+            val mode = rb.tag as? String ?: return@setOnCheckedChangeListener
+            app.prefs.edit().putString(SatForegroundService.KEY_NOTIFICATION_MODE, mode).apply()
+            applyNotificationModeToService()
+            renderBatteryStatus()
+        }
+        bcBody.addView(notificationModeGroup)
+        bcBody.addView(TextView(this).apply {
+            text = "Only during transfers: no notification when idle; when a transfer runs, a notification appears with a progress bar and live speed, then hides when finished.\nDisabled: runs without a notification in the shade.\nPairing requests always notify. Android may still list SAT under System Settings → Running services (OS rule)."
+            textSize = 12f
+            alpha = 0.78f
+            setPadding(0, dp(4), 0, dp(8))
+        })
         bcBody.addView(styledButton("Exempt from Battery Optimization", filled = true) {
             try {
                 val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
@@ -334,14 +377,23 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) { }
         })
         bcBody.addView(TextView(this).apply {
-            text = "Samsung One UI 9 settings for reliable wireless transfers:\n1. Tap 'Open App Battery Settings' → Battery → choose Unrestricted.\n2. Optional: Settings → Battery → Background usage limits → add SAT to 'Never sleeping apps'.\n3. Keep the SAT foreground service running (notification stays visible while serving)."
+            text = "Samsung One UI 9 settings for reliable wireless transfers:\n1. Tap 'Exempt from Battery Optimization' (recommended for Only-during-transfers / Never notification modes).\n2. Optional: Settings → Battery → Background usage limits → add SAT to 'Never sleeping apps'.\n3. Server runs in background; choose above how notifications appear."
             textSize = 12f
             alpha = 0.8f
             setPadding(0, dp(8), 0, dp(8))
         })
         if (Build.VERSION.SDK_INT >= 33) {
-            bcBody.addView(styledButton("Enable Notifications Permission", filled = false) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            bcBody.addView(styledButton("Manage System Notification Permission", filled = false) {
+                val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        })
+                    } catch (_: Exception) { }
+                } else {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             })
         }
         autoStartSwitch = MaterialSwitch(this).apply {
@@ -634,6 +686,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyNotificationModeToService() {
+        if (!app.serverUiState.value.running) return
+        try {
+            val i = Intent(this, SatForegroundService::class.java).apply {
+                action = SatForegroundService.ACTION_NOTIFICATION_MODE_CHANGED
+            }
+            startService(i)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Saved. Mode applies when server restarts (${e.message})", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun renderBatteryStatus() {
         if (!::batteryStatusText.isInitialized) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -641,11 +705,36 @@ class MainActivity : AppCompatActivity() {
         val notifOk = if (Build.VERSION.SDK_INT >= 33) {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         } else true
+        val mode = app.prefs.getString(
+            SatForegroundService.KEY_NOTIFICATION_MODE,
+            SatForegroundService.NOTIF_MODE_AUTO
+        ) ?: SatForegroundService.NOTIF_MODE_AUTO
 
-        batteryStatusText.text = if (ignored) {
-            "Battery: SAT is exempt from battery optimization (good for background use).\nNotifications: ${if (notifOk) "enabled" else "disabled"}"
-        } else {
-            "Battery: standard battery optimization is ACTIVE. For reliable transfers on Samsung One UI, tap below and set battery to Unrestricted.\nNotifications: ${if (notifOk) "enabled" else "disabled"}"
+        val modeLabel = when (mode) {
+            SatForegroundService.NOTIF_MODE_ALWAYS -> "Always show"
+            SatForegroundService.NOTIF_MODE_NEVER -> "Never show (hidden)"
+            else -> "Only during transfers"
         }
+
+        if (::notificationModeGroup.isInitialized) {
+            updatingNotificationRadio = true
+            val targetId = when (mode) {
+                SatForegroundService.NOTIF_MODE_ALWAYS -> 101
+                SatForegroundService.NOTIF_MODE_NEVER -> 103
+                else -> 102
+            }
+            notificationModeGroup.check(targetId)
+            updatingNotificationRadio = false
+        }
+
+        val batteryLine = if (ignored) {
+            "Battery: SAT is exempt from battery optimization (good for background use)."
+        } else {
+            "Battery: standard battery optimization is ACTIVE — exempt below for reliable hidden background use."
+        }
+        val hiddenHint = if (mode != SatForegroundService.NOTIF_MODE_ALWAYS && !ignored) {
+            "\nTip: use Exempt from Battery Optimization so the server keeps serving without a notification."
+        } else ""
+        batteryStatusText.text = "$batteryLine\nSystem notification permission: ${if (notifOk) "enabled" else "disabled"} · Mode: $modeLabel$hiddenHint"
     }
 }

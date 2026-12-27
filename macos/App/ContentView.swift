@@ -4,6 +4,7 @@ import SATCore
 
 struct ContentView: View {
     @EnvironmentObject var model: AppViewModel
+    @Environment(\.openWindow) private var openWindow
     @State private var selectedTab: String = "devices"
 
     var body: some View {
@@ -36,6 +37,14 @@ struct ContentView: View {
         .sheet(item: $model.pairingSheet) { sheet in
             PairingSheetView(sheet: sheet)
                 .environmentObject(model)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .satOpenMainWindow)) { _ in
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .satOpenTransfersWindow)) { _ in
+            openWindow(id: "transfers")
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 }
@@ -584,7 +593,7 @@ struct SettingsFormView: View {
     @EnvironmentObject var model: AppViewModel
     @AppStorage("sat.chunkSizeKB") private var chunkSizeKB: Int = 2048
     @AppStorage("sat.poolSize") private var poolSize: Int = 6
-    @AppStorage("sat.cacheTtl") private var cacheTtl: Double = 2.0
+    @AppStorage("sat.cacheTtl") private var cacheTtl: Double = 15.0
     @AppStorage("sat.maxConcurrentTransfers") private var maxConcurrent: Int = 3
     @AppStorage("sat.verifySha256") private var verifySha256: Bool = true
 
@@ -619,13 +628,24 @@ struct SettingsFormView: View {
                     }
                     HStack {
                         Text("Metadata cache TTL: \(cacheTtl, specifier: "%.1f") s")
-                        Slider(value: $cacheTtl, in: 0...10, step: 0.5)
+                        Slider(value: $cacheTtl, in: 0...30, step: 0.5)
                     }
                     HStack {
                         Text("Max concurrent manager transfers: \(maxConcurrent)")
                         Slider(value: Binding(get: { Double(maxConcurrent) }, set: { maxConcurrent = Int($0) }), in: 1...8, step: 1)
                     }
                     Text("Changes to chunk size and pool size apply on next mount.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            GroupBox(label: Text("Menu Bar").font(.headline)) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Show SAT icon in menu bar", isOn: $model.showMenuBarIcon)
+                    Text("Turn this off for a clean menu bar. SAT keeps running in the background and stays available through its Dock icon, Launchpad, or Spotlight — click the Dock icon to reopen this window. Can also be toggled directly from the menu bar dropdown.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -646,7 +666,7 @@ struct SettingsFormView: View {
 
             GroupBox(label: Text("About").font(.headline)) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("SAT — Simple As That  ·  Version 0.1.0")
+                    Text("SAT — Simple As That  ·  Version 0.2.0")
                     Text("Uses macFUSE's user-space FSKit backend (no kernel extensions, SIP unchanged). Encryption: TLS 1.3 + Ed25519 mutual authentication.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
