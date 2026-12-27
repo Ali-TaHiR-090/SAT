@@ -39,10 +39,12 @@ struct ContentView: View {
                 .environmentObject(model)
         }
         .onReceive(NotificationCenter.default.publisher(for: .satOpenMainWindow)) { _ in
+            NSApp.setActivationPolicy(.regular)
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .satOpenTransfersWindow)) { _ in
+            NSApp.setActivationPolicy(.regular)
             openWindow(id: "transfers")
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -666,7 +668,7 @@ struct SettingsFormView: View {
 
             GroupBox(label: Text("About").font(.headline)) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("SAT — Simple As That  ·  Version 0.2.0")
+                    Text("SAT — Simple As That  ·  Version 0.2.1")
                     Text("Uses macFUSE's user-space FSKit backend (no kernel extensions, SIP unchanged). Encryption: TLS 1.3 + Ed25519 mutual authentication.")
                         .font(.caption)
                         .foregroundStyle(.secondary)

@@ -53,11 +53,13 @@ Prioritizes Apple Silicon and modern Android (scoped storage). Other modern Andr
 
 ---
 
-## Download Latest Release (v0.2.0)
+## Download Latest Release (v0.2.1)
 
-- Android signed release APK: [SAT-0.2.0-android.apk](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.0/SAT-0.2.0-android.apk)
-- macOS Apple Silicon DMG: [SAT-0.2.0-macOS-arm64.dmg](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.0/SAT-0.2.0-macOS-arm64.dmg)
-- Checksums: `SHA256SUMS.txt` on the [Release page](https://github.com/Ali-TaHiR-090/SAT/releases/tag/v0.2.0)
+- macOS Apple Silicon DMG (**v0.2.1**): [SAT-0.2.1-macOS-arm64.dmg](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.1/SAT-0.2.1-macOS-arm64.dmg)
+- Android signed release APK (**unchanged from v0.2.0**): [SAT-0.2.0-android.apk](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.1/SAT-0.2.0-android.apk)
+- Checksums: `SHA256SUMS.txt` on the [Release page](https://github.com/Ali-TaHiR-090/SAT/releases/tag/v0.2.1)
+
+**Close-to-background (v0.2.1, Mac)**: closing the SAT window now **keeps SAT running and keeps your phone mounted**, and hides SAT's **Dock icon** while closed. Open `SAT` again from Launchpad/Spotlight (or `open -a SAT`, or the menu bar icon if enabled) to bring the window back. Explicit **Quit SAT** (`Cmd+Q`) still cleanly unmounts and quits.
 
 ### New in v0.2.0
 - **Clean menu bar option (Mac)**: **Settings → Menu Bar → Show SAT icon in menu bar** (or right in the menu bar dropdown) removes the small SAT icon from your menu bar. Reopen SAT anytime via its **Dock icon**. SAT keeps running and mounting in the background.

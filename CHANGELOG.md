@@ -4,6 +4,13 @@ All notable changes to SAT ("Simple As That") are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). macOS and Android components are versioned together for coordinated releases.
 
+## [0.2.1] - 2026-12-27
+
+### Changed
+- **Close window keeps SAT running in background with phone still mounted**: closing the SAT window (red close button, `Cmd+W`, or Dock menu **Close Window & Run in Background (Keep Mounted)**) no longer quits SAT or unmounts your phone. While no window is open, SAT switches to `.accessory` activation policy so its **icon also disappears from the Dock** (and works alongside the optional menu bar icon toggle — both hidden means zero Dock/menu-bar clutter while the volume stays mounted in Finder).
+- **Reopen anytime from Launchpad / Spotlight / `open -a SAT`** (or the menu bar icon if enabled): Dock icon reappears (`regular` activation policy while a window is open) and main window comes forward. Single-instance handoff uses `DistributedNotificationCenter` so relaunching `SAT.app` while hidden in `.accessory` mode reliably opens the existing instance's window instead of spawning a second process.
+- **Explicit Quit (`Cmd+Q` / `Quit SAT (Unmount)` / SIGTERM)** cleanly unmounts the phone and exits (verified no orphaned mounts).
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
