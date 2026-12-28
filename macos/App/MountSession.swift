@@ -54,7 +54,7 @@ final class MountSession {
         proc.standardInput = inPipe
         proc.standardOutput = outPipe
 
-        // Route stderr to per-device log file in ~/Library/Logs/SAT
+        // Route stderr to per-device log file in ~/Library/Logs/SAT (append for history; timestamps added by reader if needed)
         let logsDir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
             .appendingPathComponent("Logs/SAT", isDirectory: true)
         try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
@@ -64,23 +64,24 @@ final class MountSession {
         }
         if let fh = try? FileHandle(forWritingTo: logFile) {
             try? fh.seekToEnd()
+            let banner = "\n--- SAT starting satfs at \(ISO8601DateFormatter().string(from: Date())) ---\n"
+            try? fh.write(contentsOf: Data(banner.utf8))
             proc.standardError = fh
         }
 
-        let pidBox = SessionBox()
         proc.terminationHandler = { [weak self] p in
             guard let self = self else { return }
             self.closeStdin()
-            // Orphan prevention: if helper died unexpectedly while volume still mounted, unmount cleanly
+            // Orphan prevention ONLY if helper died/crashed while volume still mounted.
             if MountSession.isPathMounted(self.mountPoint) {
                 MountSession.unmountPath(self.mountPoint)
             }
+            MountSession.removeEmptyMountPoint(self.mountPoint)
             self.onTermination?(p.terminationStatus)
         }
 
         try proc.run()
         process = proc
-        pidBox.pid = proc.processIdentifier
         stdinHandle = inPipe.fileHandleForWriting
 
         // Send initial config JSON line
@@ -128,48 +129,50 @@ final class MountSession {
                 closeStdin()
             }
         }
-        // After 6s if still running, escalate cleanly
-        DispatchQueue.global().asyncAfter(deadline: .now() + 6.0) { [weak self] in
+        // Give satfs + macFUSE MFMount generous time (16s) to unmount cleanly via fuse_unmount before escalating.
+        // Never touch the mount with raw unmount(2) while macFUSE's own teardown is progressing.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 16.0) { [weak self] in
             guard let self = self else { return }
+            if MountSession.isPathMounted(self.mountPoint) {
+                MountSession.unmountPath(self.mountPoint)
+                Thread.sleep(forTimeInterval: 1.5)
+            }
             if let p = self.process, p.isRunning {
                 p.terminate()
             }
-            if MountSession.isPathMounted(self.mountPoint) {
-                MountSession.unmountPath(self.mountPoint)
-            }
+            MountSession.removeEmptyMountPoint(self.mountPoint)
         }
     }
 
+    /// Fast statfs-based check: returns true only if `path` is currently a live macfuse mount.
     static func isPathMounted(_ path: String) -> Bool {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/sbin/mount")
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-        } catch {
-            return false
+        var st = Darwin.statfs()
+        guard statfs(path, &st) == 0 else { return false }
+        let fstype = withUnsafeBytes(of: &st.f_fstypename) { raw -> String in
+            guard let base = raw.bindMemory(to: CChar.self).baseAddress else { return "" }
+            return String(cString: base)
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        let text = String(data: data, encoding: .utf8) ?? ""
-        for line in text.split(separator: "\n") {
-            // Format: "<device> on <mountpoint> (<opts>)"
-            if let range = line.range(of: " on "), let openIdx = line.range(of: " (") {
-                let mp = String(line[range.upperBound..<openIdx.lowerBound])
-                if mp == path { return true }
-            }
-        }
-        return false
+        return fstype == "macfuse" || fstype.hasPrefix("macfuse")
+    }
+
+    /// Removes a mount-point directory ONLY if it is genuinely empty (rmdir syscall cannot delete files).
+    static func removeEmptyMountPoint(_ path: String) {
+        guard path.hasPrefix("/Volumes/"), !isPathMounted(path) else { return }
+        _ = rmdir(path)
     }
 
     @discardableResult
     static func unmountPath(_ path: String, force: Bool = false) -> Bool {
-        // Direct syscall first (cleanest, no subprocess)
+        guard isPathMounted(path) else {
+            removeEmptyMountPoint(path)
+            return true
+        }
+        // Last-resort path when helper failed to unmount on its own.
         let rc = Darwin.unmount(path, force ? MNT_FORCE : 0)
-        if rc == 0 { return true }
-        // Fallback to /sbin/umount
+        if rc == 0 || !isPathMounted(path) {
+            removeEmptyMountPoint(path)
+            return true
+        }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/sbin/umount")
         proc.arguments = force ? ["-f", path] : [path]
@@ -178,27 +181,38 @@ final class MountSession {
         do {
             try proc.run()
             proc.waitUntilExit()
-            return proc.terminationStatus == 0 || !isPathMounted(path)
-        } catch {
-            return !isPathMounted(path)
-        }
+        } catch {}
+        if !isPathMounted(path) { removeEmptyMountPoint(path) }
+        return !isPathMounted(path)
     }
 
     static func findAvailableMountPoint(volumeName: String) -> String {
         let safeName = volumeName.isEmpty ? "Android" : volumeName.replacingOccurrences(of: "/", with: "-")
-        var candidate = "/Volumes/\(safeName)"
-        var suffix = 2
-        while isPathMounted(candidate) || FileManager.default.fileExists(atPath: candidate) {
-            candidate = "/Volumes/\(safeName) \(suffix)"
-            suffix += 1
-            if suffix > 50 { break }
+        let fm = FileManager.default
+        func reusable(_ candidate: String) -> Bool {
+            if isPathMounted(candidate) { return false }
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: candidate, isDirectory: &isDir) {
+                // Stale empty leftover mount-point folder: reuse it directly.
+                // macFUSE's privileged mount service mounts over existing empty dirs and removes them
+                // on clean unmount (non-root rmdir cannot remove entries in root-owned /Volumes itself).
+                guard isDir.boolValue, let items = try? fm.contentsOfDirectory(atPath: candidate), items.isEmpty else {
+                    return false
+                }
+                _ = rmdir(candidate)
+                return !isPathMounted(candidate)
+            }
+            return true
         }
-        return candidate
-    }
-}
 
-private final class SessionBox {
-    var pid: Int32 = 0
+        let base = "/Volumes/\(safeName)"
+        if reusable(base) { return base }
+        for suffix in 2...50 {
+            let candidate = "\(base) \(suffix)"
+            if reusable(candidate) { return candidate }
+        }
+        return "\(base) \(Int(Date().timeIntervalSince1970) % 1000)"
+    }
 }
 
 struct SatfsConfigPayload: Encodable {

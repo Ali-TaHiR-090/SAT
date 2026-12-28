@@ -4,6 +4,17 @@ All notable changes to SAT ("Simple As That") are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). macOS and Android components are versioned together for coordinated releases.
 
+## [0.2.2] - 2026-12-28
+
+### Fixed
+- **macFUSE "Unexpected Error" popup on mount (`MFMount` `mount(8) returned 69` / `Failed to initialize volume`)**:
+  - Removed raw `unmount(2)` calls that raced macFUSE's own `fuse_unmount` / Disk Arbitration teardown (`fuse: failed to unmount DADiskRef`). Clean unmount now goes through `fuse_exit` → `fuse_loop_mt` return → `fuse_unmount` (`MFMount`), which unmounts via Disk Arbitration and **removes the `/Volumes/<Name>` mount-point folder automatically** (verified across 5/5 consecutive mount/unmount cycles with zero leftover folders and zero `MFMount` errors). Raw `unmount(2)` remains only as a last-resort watchdog after a timeout.
+  - Fixed `cleanupForTerminationSync` (Quit / SIGTERM) calling `unmountPath` before `requestUnmount()` and exiting after 0.3 s — it now requests clean helper unmount and waits up to 14 s for macFUSE to finish.
+  - Fixed overlapping auto-mounts and rapid remount hammering: `connectAndMount` no longer flips state to `.connected` before mounting finishes, guards against concurrent mount sessions for the same phone, never leaves `deviceStates` stuck on `Mounting…` after helper exit, and backs off **45 s** after a mount failure instead of retrying every 10 s maintenance tick.
+  - Reuse stale **empty** `/Volumes/<Name>` mount-point folders directly so volumes mount at `/Volumes/<DeviceName>` instead of climbing `2`, `3`, `4`, `5`.
+  - Increased Bonjour-disappearance auto-unmount grace from **90 s to 5 minutes** (and never while active I/O is running) so brief Wi-Fi/mDNS hiccups do not unmount/remount your drive.
+  - `satfs` now logs and sends the real `fuse_mount` error message to SAT's window banner instead of swallowing `errBuf`.
+
 ## [0.2.1] - 2026-12-27
 
 ### Changed

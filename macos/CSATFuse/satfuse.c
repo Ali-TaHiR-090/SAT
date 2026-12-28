@@ -300,8 +300,10 @@ int sat_fuse_mount_and_run(const char *mountpoint, const char *volname, const Sa
         pthread_mutex_unlock(&g_lock);
         if (errBuf && errBufSize > 0) {
             snprintf(errBuf, errBufSize,
-                     "fuse_mount failed for %s (rc=%d). Ensure macFUSE and macFUSE (local) are enabled in System Settings > General > Login Items & Extensions > File System Extensions.",
+                     "macFUSE could not mount volume at %s (fuse_mount rc=%d). macFUSE's FSKit mount service may still be finishing a previous mount/unmount, or File System Extensions are disabled in System Settings > General > Login Items & Extensions.",
                      mountpoint, mountRc);
+            fprintf(stderr, "[satfs] %s\n", errBuf);
+            fflush(stderr);
         }
         return -3;
     }
@@ -349,4 +351,13 @@ int sat_fuse_unmount_path(const char *mountpoint, int force) {
     int flags = force ? MNT_FORCE : 0;
     if (unmount(mountpoint, flags) == 0) return 0;
     return errno;
+}
+
+int sat_fuse_is_mounted(const char *mountpoint) {
+    if (!mountpoint) return 0;
+    struct statfs st;
+    if (statfs(mountpoint, &st) != 0) return 0;
+    // Never report our own root filesystem or other filesystems as a live SAT macfuse mount
+    if (strncmp(mountpoint, "/Volumes/", 9) != 0) return 0;
+    return strncmp(st.f_fstypename, "macfuse", 7) == 0 ? 1 : 0;
 }

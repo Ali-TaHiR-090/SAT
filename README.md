@@ -53,13 +53,14 @@ Prioritizes Apple Silicon and modern Android (scoped storage). Other modern Andr
 
 ---
 
-## Download Latest Release (v0.2.1)
+## Download Latest Release (v0.2.2)
 
-- macOS Apple Silicon DMG (**v0.2.1**): [SAT-0.2.1-macOS-arm64.dmg](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.1/SAT-0.2.1-macOS-arm64.dmg)
-- Android signed release APK (**unchanged from v0.2.0**): [SAT-0.2.0-android.apk](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.1/SAT-0.2.0-android.apk)
-- Checksums: `SHA256SUMS.txt` on the [Release page](https://github.com/Ali-TaHiR-090/SAT/releases/tag/v0.2.1)
+- macOS Apple Silicon DMG (**v0.2.2**): [SAT-0.2.2-macOS-arm64.dmg](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.2/SAT-0.2.2-macOS-arm64.dmg)
+- Android signed release APK (**unchanged from v0.2.0**): [SAT-0.2.0-android.apk](https://github.com/Ali-TaHiR-090/SAT/releases/download/v0.2.2/SAT-0.2.0-android.apk)
+- Checksums: `SHA256SUMS.txt` on the [Release page](https://github.com/Ali-TaHiR-090/SAT/releases/tag/v0.2.2)
 
-**Close-to-background (v0.2.1, Mac)**: closing the SAT window now **keeps SAT running and keeps your phone mounted**, and hides SAT's **Dock icon** while closed. Open `SAT` again from Launchpad/Spotlight (or `open -a SAT`, or the menu bar icon if enabled) to bring the window back. Explicit **Quit SAT** (`Cmd+Q`) still cleanly unmounts and quits.
+**Clean mount lifecycle (v0.2.2, Mac)**: fixes the occasional macFUSE *"Unexpected Error — An unexpected error occurred while mounting the macFUSE volume"* popup by letting macFUSE's own FSKit mount service handle clean unmounts (no more raw `unmount(2)` races), cleaning up `/Volumes` mount folders automatically, preventing overlapping auto-mount retries, and tolerating brief Wi-Fi/Bonjour hiccups (5 min grace instead of 90 s). Close-to-background from v0.2.1 is unchanged: closing the window keeps SAT running mounted with the Dock icon hidden.
+
 
 ### New in v0.2.0
 - **Clean menu bar option (Mac)**: **Settings → Menu Bar → Show SAT icon in menu bar** (or right in the menu bar dropdown) removes the small SAT icon from your menu bar. Reopen SAT anytime via its **Dock icon**. SAT keeps running and mounting in the background.

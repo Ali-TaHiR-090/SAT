@@ -73,6 +73,7 @@ final class AppViewModel: ObservableObject {
     private let store = PairedDeviceStore.shared
     private lazy var menuBarController = MenuBarController(model: self)
     private var mountSessions: [String: MountSession] = [:]
+    private var lastMountFailureMs: [String: Int64] = [:]
     private var poolByInstallId: [String: SatClientPool] = [:]
     private var poolConnecting: Set<String> = []
     private var maintenanceTimer: Timer?
@@ -729,18 +730,24 @@ final class AppViewModel: ObservableObject {
     }
 
     func connectAndMount(installId: String, discoveredOverride: DiscoveredDevice? = nil) async {
+        // Never launch overlapping mount attempts for the same phone.
+        if mountSessions[installId] != nil || deviceStates[installId] == .mounting || deviceStates[installId] == .unmounting {
+            return
+        }
         deviceStates[installId] = .mounting
         do {
             // Ensure pool connectivity works (validates auth & TLS pinning before mounting)
             try await ensurePoolConnected(installId: installId)
-            deviceStates[installId] = .connected
 
             if isMounted(installId) { return }
             try spawnMountSession(installId: installId, discoveredOverride: discoveredOverride)
+            // Keep state .mounting until satfs reports "mounted" (or error/termination).
         } catch {
             NSLog("SAT: Mount failed for %@: %@", installId, error.localizedDescription)
-            deviceStates[installId] = .error(SatError.from(error).errorDescription ?? "Mount failed")
-            statusBanner = "Mount failed: \(SatError.from(error).errorDescription ?? "")"
+            let msg = SatError.from(error).errorDescription ?? "Mount failed"
+            lastMountFailureMs[installId] = Int64(Date().timeIntervalSince1970 * 1000)
+            deviceStates[installId] = .error(msg)
+            statusBanner = "Mount failed: \(msg)"
         }
     }
 
@@ -808,6 +815,8 @@ final class AppViewModel: ObservableObject {
                 case "error":
                     let msg = obj["message"] as? String ?? "Filesystem error"
                     sessionErr.msg = msg
+                    self.lastMountFailureMs[installId] = Int64(Date().timeIntervalSince1970 * 1000)
+                    self.deviceStates[installId] = .error(msg)
                     self.statusBanner = msg
                 default:
                     break
@@ -818,7 +827,9 @@ final class AppViewModel: ObservableObject {
         session.onTermination = { [weak self] exitCode in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                self.mountSessions.removeValue(forKey: installId)
+                if self.mountSessions[installId] === session {
+                    self.mountSessions.removeValue(forKey: installId)
+                }
                 self.deviceRates[installId] = nil
                 self.activeMountTransfers.removeValue(forKey: installId)
                 let wasRequested = session.isUnmountRequested
@@ -826,16 +837,28 @@ final class AppViewModel: ObservableObject {
                 if stillMounted {
                     MountSession.unmountPath(session.mountPoint, force: true)
                 }
-                if case .mounted = self.deviceStates[installId] ?? .idle {
-                    self.deviceStates[installId] = .connected
-                } else if case .unmounting = self.deviceStates[installId] ?? .idle {
+                MountSession.removeEmptyMountPoint(session.mountPoint)
+
+                let prevState = self.deviceStates[installId] ?? .idle
+                switch prevState {
+                case .unmounting:
                     self.deviceStates[installId] = .idle
+                case .mounting, .error:
+                    if wasRequested || exitCode == 0 {
+                        self.deviceStates[installId] = .connected
+                    } else {
+                        let msg = sessionErr.msg ?? "\(device.displayName) mount failed (helper exit code \(exitCode))"
+                        self.deviceStates[installId] = .error(msg)
+                        self.lastMountFailureMs[installId] = Int64(Date().timeIntervalSince1970 * 1000)
+                    }
+                default:
+                    break
                 }
                 if !wasRequested && exitCode != 0 {
-                    if let em = sessionErr.msg {
-                        self.statusBanner = em
-                    } else {
-                        self.statusBanner = "\(device.displayName) volume unmounted (helper exited with code \(exitCode))"
+                    let msg = sessionErr.msg ?? "\(device.displayName) volume unmounted (helper exited with code \(exitCode))"
+                    self.statusBanner = msg
+                    if case .mounted = prevState {
+                        self.deviceStates[installId] = .error(msg)
                     }
                 }
             }
@@ -869,11 +892,14 @@ final class AppViewModel: ObservableObject {
         }
         deviceStates[installId] = .unmounting
         session.requestUnmount()
-        // Fallback poll so UI never sticks in unmounting if termination event races
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+        // Fallback UI cleanup only after generous macFUSE teardown window; never races clean unmount early.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 22.0) { [weak self] in
             guard let self = self else { return }
             if self.mountSessions[installId] === session {
-                MountSession.unmountPath(session.mountPoint)
+                if MountSession.isPathMounted(session.mountPoint) {
+                    MountSession.unmountPath(session.mountPoint)
+                }
+                MountSession.removeEmptyMountPoint(session.mountPoint)
             }
         }
     }
@@ -893,14 +919,14 @@ final class AppViewModel: ObservableObject {
     // MARK: - Auto-mount, auto-reconnect, sleep/wake & network recovery
 
     private func evaluateAutoActions() {
-        // Prune remembered devices missing from Bonjour for > 90s while mounted -> cleanly unmount stale volume
+        // Unmount when device is genuinely gone from Bonjour for > 5 min while idle (avoids churn on brief mDNS/Wi-Fi hiccups).
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         for (installId, session) in mountSessions where !session.isUnmountRequested {
             let lastSeen = lastSeenBonjourMs[installId] ?? now
-            if now - lastSeen > 90_000 && discoveredDevice(forInstallId: installId) == nil {
+            let idleRate = (deviceRates[installId] ?? 0) < 1024
+            if now - lastSeen > 300_000 && idleRate && discoveredDevice(forInstallId: installId) == nil {
                 unmountDevice(installId)
-                deviceStates[installId] = .idle
-                statusBanner = "Volume unmounted because \(session.deviceDisplayName) left the Wi-Fi network."
+                statusBanner = "Volume unmounted because \(session.deviceDisplayName) has been off Wi-Fi for 5 minutes."
             }
         }
 
@@ -923,9 +949,10 @@ final class AppViewModel: ObservableObject {
             }
             if globalAutoMount && p.autoMount && !isMounted(p.installId) {
                 let st = deviceStates[p.installId]
-                let busy = st == .mounting || st == .unmounting
-                if !busy {
-                    // Require confirmation option: only skip auto-mount when confirmBeforeMount AND user hasn't asked
+                let busy = mountSessions[p.installId] != nil || st == .mounting || st == .unmounting
+                // Back off 45s after a failed mount so auto-mount never hammers macFUSE's mount service.
+                let failedRecently = now - (lastMountFailureMs[p.installId] ?? 0) < 45_000
+                if !busy && !failedRecently {
                     if !p.confirmBeforeMount {
                         mountFromUI(installId: p.installId)
                     }
@@ -977,15 +1004,26 @@ final class AppViewModel: ObservableObject {
     }
 
     func cleanupForTerminationSync() {
-        for (id, _) in poolByInstallId {
-            poolByInstallId[id]?.closeAll()
+        // 1. Ask every satfs helper to stop its FUSE loop cleanly FIRST so macFUSE (MFMount) unmounts properly.
+        for session in mountSessions.values {
+            session.requestUnmount()
         }
-        // Clean unmount of all SAT-mounted volumes before exit (avoid orphaned entries)
+        // 2. Wait up to 14s for macFUSE to finish unmounting before exiting the app.
+        let deadline = Date().addingTimeInterval(14.0)
+        while Date() < deadline {
+            let anyMounted = mountSessions.values.contains { MountSession.isPathMounted($0.mountPoint) }
+            if !anyMounted { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        // 3. Fallback only for volumes still mounted after grace period.
         for session in mountSessions.values {
             if MountSession.isPathMounted(session.mountPoint) {
                 MountSession.unmountPath(session.mountPoint)
             }
-            session.requestUnmount()
+            MountSession.removeEmptyMountPoint(session.mountPoint)
+        }
+        for (id, _) in poolByInstallId {
+            poolByInstallId[id]?.closeAll()
         }
         mountSessions.removeAll()
     }

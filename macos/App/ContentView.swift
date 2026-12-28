@@ -668,7 +668,7 @@ struct SettingsFormView: View {
 
             GroupBox(label: Text("About").font(.headline)) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("SAT — Simple As That  ·  Version 0.2.1")
+                    Text("SAT — Simple As That  ·  Version 0.2.2")
                     Text("Uses macFUSE's user-space FSKit backend (no kernel extensions, SIP unchanged). Encryption: TLS 1.3 + Ed25519 mutual authentication.")
                         .font(.caption)
                         .foregroundStyle(.secondary)

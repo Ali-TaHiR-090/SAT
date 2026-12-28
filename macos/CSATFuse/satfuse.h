@@ -63,6 +63,9 @@ void sat_fuse_request_stop(void);
 // Unmounts a mounted path via unmount(2) syscall (force > 0 uses MNT_FORCE). Returns 0 on success, else errno.
 int sat_fuse_unmount_path(const char *mountpoint, int force);
 
+// Returns 1 if mountpoint is currently a live macfuse mount (checked via statfs, no subprocess), else 0.
+int sat_fuse_is_mounted(const char *mountpoint);
+
 #ifdef __cplusplus
 }
 #endif

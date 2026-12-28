@@ -147,18 +147,52 @@ engine.onMountedCallback = {
     out.send(["type": "mounted", "mountPoint": mountPoint, "volumeName": volumeName])
 }
 
+// Coordinates a single graceful unmount between the stdin monitor and the main FUSE loop thread.
+// Normal unmount goes exclusively through fuse_exit -> fuse_loop_mt return -> fuse_unmount (macFUSE MFMount),
+// which unmounts via Disk Arbitration AND removes the /Volumes/<name> mount-point folder cleanly.
+// Raw unmount(2) is only used as a last-resort watchdog if macFUSE's own unmount times out.
+final class ShutdownGate {
+    private let lock = NSLock()
+    private var started = false
+    func begin() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if started { return false }
+        started = true
+        return true
+    }
+}
+let shutdownGate = ShutdownGate()
+
+func fallbackUnmountIfStillMounted(timeoutSeconds: Int) {
+    for _ in 0..<(timeoutSeconds * 4) {
+        if mountPoint.withCString({ sat_fuse_is_mounted($0) }) == 0 { return }
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+    logErr("watchdog: volume still mounted after \(timeoutSeconds)s — calling unmount(2) fallback")
+    _ = mountPoint.withCString { sat_fuse_unmount_path($0, 0) }
+    Thread.sleep(forTimeInterval: 1.5)
+    if mountPoint.withCString({ sat_fuse_is_mounted($0) }) != 0 {
+        _ = mountPoint.withCString { sat_fuse_unmount_path($0, 1) }
+        Thread.sleep(forTimeInterval: 1.0)
+    }
+}
+
 // Stdin monitor: handles explicit unmount commands AND parent process death (stdin EOF -> unmount, no orphans!)
 let stdinMonitorThread = Thread {
     while true {
         let line = readLine(strippingNewline: true)
         if line == nil {
-            // Parent died or closed stdin pipe — cleanly stop and unmount immediately so volume never orphans.
-            logErr("stdin EOF — parent closed or exited; unmounting volume to prevent orphaned mount")
-            sat_fuse_request_stop()
-            _ = sat_fuse_unmount_path(mountPoint, 0)
-            Thread.sleep(forTimeInterval: 0.8)
-            _ = sat_fuse_unmount_path(mountPoint, 1)
-            exit(0)
+            if shutdownGate.begin() {
+                logErr("stdin EOF — parent closed or exited; stopping FUSE cleanly so macFUSE unmounts")
+                engine.releaseAllOpenHandlesBestEffort()
+                sat_fuse_request_stop()
+                fallbackUnmountIfStillMounted(timeoutSeconds: 15)
+                if mountPoint.withCString({ sat_fuse_is_mounted($0) }) == 0 {
+                    _ = mountPoint.withCString { rmdir($0) }
+                }
+                exit(0)
+            }
+            return
         }
         guard let line = line, !line.isEmpty,
               let data = line.data(using: .utf8),
@@ -166,14 +200,23 @@ let stdinMonitorThread = Thread {
               let cmd = obj["cmd"] as? String else { continue }
 
         if cmd == "unmount" || cmd == "shutdown" {
-            logErr("received \(cmd) command — stopping FUSE loop")
-            engine.releaseAllOpenHandlesBestEffort()
-            sat_fuse_request_stop()
-            // Watchdog fallback in case loop is stuck on an I/O syscall
-            Thread.sleep(forTimeInterval: 4.0)
-            _ = sat_fuse_unmount_path(mountPoint, 0)
-            Thread.sleep(forTimeInterval: 1.0)
-            _ = sat_fuse_unmount_path(mountPoint, 1)
+            if shutdownGate.begin() {
+                logErr("received \(cmd) command — stopping FUSE loop for clean macFUSE unmount")
+                engine.releaseAllOpenHandlesBestEffort()
+                sat_fuse_request_stop()
+                // Stay alive (without touching the mount) while main thread runs fuse_unmount via macFUSE.
+                // Only watchdog fallback if the process is still alive and mount is still present after 18s.
+                Thread.sleep(forTimeInterval: 18.0)
+                if mountPoint.withCString({ sat_fuse_is_mounted($0) }) != 0 {
+                    fallbackUnmountIfStillMounted(timeoutSeconds: 4)
+                }
+                if mountPoint.withCString({ sat_fuse_is_mounted($0) }) == 0 {
+                    _ = mountPoint.withCString { rmdir($0) }
+                }
+                out.send(["type": "unmounted", "exitCode": 0])
+                exit(0)
+            }
+            return
         }
     }
 }
@@ -201,7 +244,30 @@ let rc = mountPoint.withCString { mpC in
 statsTimer.cancel()
 engine.releaseAllOpenHandlesBestEffort()
 pool.closeAll()
-Thread.sleep(forTimeInterval: 0.2)
-_ = sat_fuse_unmount_path(mountPoint, 0)
+
+if rc != 0 {
+    let errMsg = errBuf.withUnsafeBufferPointer { buf -> String in
+        guard let base = buf.baseAddress, base.pointee != 0 else { return "fuse_mount failed (rc=\(rc))" }
+        return String(cString: base)
+    }
+    logErr("FUSE loop exited with mount/loop error rc=\(rc): \(errMsg)")
+    out.send(["type": "error", "message": errMsg])
+} else {
+    // fuse_unmount(f) inside sat_fuse_mount_and_run already initiated macFUSE's unmount.
+    // Give MFMount / Disk Arbitration time to finish unmounting and clean up the mountpoint.
+    for _ in 0..<40 {
+        if mountPoint.withCString({ sat_fuse_is_mounted($0) }) == 0 { break }
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+    if mountPoint.withCString({ sat_fuse_is_mounted($0) }) != 0 {
+        fallbackUnmountIfStillMounted(timeoutSeconds: 4)
+    }
+}
+
+// Only remove the mount-point directory if it is genuinely empty (rmdir syscall is non-destructive on non-empty dirs).
+if mountPoint.withCString({ sat_fuse_is_mounted($0) }) == 0 {
+    _ = mountPoint.withCString { rmdir($0) }
+}
+
 out.send(["type": "unmounted", "exitCode": Int(rc)])
 exit(rc == 0 ? 0 : Int32(min(120, max(1, -rc))))
